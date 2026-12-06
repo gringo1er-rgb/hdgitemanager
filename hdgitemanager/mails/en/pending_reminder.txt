@@ -1,0 +1,21 @@
+Hello {guest_name},
+
+We have received your booking request for {lodging_name}.
+Your dates are currently held while awaiting receipt of your payment.
+
+Booking summary:
+- Lodging: {lodging_name}
+- Stay: {check_in} to {check_out} ({nights} night(s))
+- Guests: {guests_label}
+- Total amount: {total_price}
+- Order reference: {order_ref}
+
+Important: {deadline_notice}
+
+If you have already sent your payment, please ignore this message.
+
+Contact: {contact_email}{contact_phone_txt}
+
+Best regards,
+{shop_name}
+{shop_url}

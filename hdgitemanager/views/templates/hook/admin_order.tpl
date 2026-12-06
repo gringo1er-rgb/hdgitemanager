@@ -13,7 +13,23 @@
         <p class="mb-1"><strong>Départ :</strong> {$hdg_checkout_fr|escape:'html':'UTF-8'}</p>
         <p class="mb-1"><strong>Durée :</strong> {$hdg_res.nights|intval} nuit(s)</p>
         <p class="mb-1"><strong>Voyageurs :</strong> {$hdg_res.adults|intval} adulte(s), {$hdg_res.children|intval} enfant(s)</p>
-        <p class="mb-0"><strong>Statut séjour :</strong> <span class="badge badge-success">{$hdg_res.status|escape:'html':'UTF-8'}</span></p>
+        <p class="mb-1"><strong>Statut séjour :</strong>
+          {if $hdg_res.status == 'confirmed'}
+            <span class="badge badge-success label label-success">{$hdg_status_label|escape:'html':'UTF-8'}</span>
+          {elseif $hdg_res.status == 'pending'}
+            <span class="badge badge-warning label label-warning" style="background:#fff3cd;color:#7a5200;border:1px solid #e6be4c;">{$hdg_status_label|escape:'html':'UTF-8'}</span>
+          {elseif $hdg_res.status == 'hold'}
+            <span class="badge badge-info label label-info">{$hdg_status_label|escape:'html':'UTF-8'}</span>
+          {else}
+            <span class="badge badge-secondary label label-default">{$hdg_status_label|escape:'html':'UTF-8'}</span>
+          {/if}
+        </p>
+        {if $hdg_res.status == 'pending' && $hdg_expires_fr}
+          <p class="mb-1"><small class="text-muted">Libération automatique prévue le : <strong>{$hdg_expires_fr|escape:'html':'UTF-8'}</strong></small></p>
+        {/if}
+        {if isset($hdg_res.reminder_count) && $hdg_res.reminder_count > 0}
+          <p class="mb-0"><small class="text-info">{$hdg_res.reminder_count|intval} e-mail(s) de relance envoyé(s){if $hdg_last_reminder_fr} (dernier : {$hdg_last_reminder_fr|escape:'html':'UTF-8'}){/if}</small></p>
+        {/if}
       </div>
       <div class="col-md-6">
         <p class="mb-1"><strong>Nuitées :</strong> {$hdg_res.nights_total|number_format:2:',':' '} €</p>

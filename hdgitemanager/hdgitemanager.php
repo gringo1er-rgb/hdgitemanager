@@ -22,7 +22,7 @@ class HdGiteManager extends Module
     {
         $this->name = 'hdgitemanager';
         $this->tab = 'front_office_features';
-        $this->version = '1.0.0';
+        $this->version = '1.1.0';
         $this->author = 'Hervé D';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = array(
@@ -50,6 +50,7 @@ class HdGiteManager extends Module
             && $this->registerHook('displayShoppingCartFooter')
             && $this->registerHook('displayCheckoutSummaryTop')
             && $this->registerHook('actionValidateOrder')
+            && $this->registerHook('actionPaymentConfirmation')
             && $this->registerHook('actionOrderStatusPostUpdate')
             && $this->registerHook('actionAdminControllerSetMedia');
 
@@ -156,6 +157,8 @@ class HdGiteManager extends Module
             `total_price` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
             `status` VARCHAR(20) NOT NULL DEFAULT "hold",
             `hold_expires_at` DATETIME NULL DEFAULT NULL,
+            `reminder_count` INT UNSIGNED NOT NULL DEFAULT 0,
+            `last_reminder_at` DATETIME NULL DEFAULT NULL,
             `guest_name` VARCHAR(150) NULL DEFAULT NULL,
             `guest_email` VARCHAR(150) NULL DEFAULT NULL,
             `guest_phone` VARCHAR(50) NULL DEFAULT NULL,
@@ -185,6 +188,8 @@ class HdGiteManager extends Module
             'HDGITE_ACCENT_COLOR' => '#3B5949',
             'HDGITE_SECONDARY_COLOR' => '#B86B4B',
             'HDGITE_HOLD_MINUTES' => '20',
+            'HDGITE_PENDING_TIMEOUT_HOURS' => '72',
+            'HDGITE_PENDING_AUTO_CANCEL_ORDER' => '1',
             'HDGITE_CONTACT_EMAIL' => (string) Configuration::get('PS_SHOP_EMAIL'),
             'HDGITE_CONTACT_PHONE' => '',
             'HDGITE_ICAL_TOKEN' => $token,
@@ -400,22 +405,58 @@ class HdGiteManager extends Module
         }
     }
 
+    /**
+     * Ensure 1.1.0 schema columns & defaults exist even after direct file deployment.
+     */
+    public function ensureSchemaUpToDate()
+    {
+        $db = Db::getInstance();
+        $table = _DB_PREFIX_ . 'hdgite_reservation';
+
+        $hasCount = $db->executeS('SHOW COLUMNS FROM `' . $table . '` LIKE "reminder_count"', true, false);
+        if (!is_array($hasCount) || empty($hasCount)) {
+            $db->execute('ALTER TABLE `' . $table . '` ADD `reminder_count` INT UNSIGNED NOT NULL DEFAULT 0 AFTER `hold_expires_at`');
+        }
+
+        $hasLast = $db->executeS('SHOW COLUMNS FROM `' . $table . '` LIKE "last_reminder_at"', true, false);
+        if (!is_array($hasLast) || empty($hasLast)) {
+            $db->execute('ALTER TABLE `' . $table . '` ADD `last_reminder_at` DATETIME NULL DEFAULT NULL AFTER `reminder_count`');
+        }
+
+        if (Configuration::get('HDGITE_PENDING_TIMEOUT_HOURS') === false) {
+            Configuration::updateValue('HDGITE_PENDING_TIMEOUT_HOURS', '72');
+        }
+        if (Configuration::get('HDGITE_PENDING_AUTO_CANCEL_ORDER') === false) {
+            Configuration::updateValue('HDGITE_PENDING_AUTO_CANCEL_ORDER', '1');
+        }
+    }
+
     /* =========================================================================
      * FRONT-OFFICE HOOKS & RENDERING
      * ========================================================================= */
 
     public function hookDisplayHeader()
     {
-        $this->context->controller->registerStylesheet(
-            'module-hdgitemanager-front',
-            'modules/' . $this->name . '/views/css/front.css',
-            array('media' => 'all', 'priority' => 150)
-        );
-        $this->context->controller->registerJavascript(
-            'module-hdgitemanager-front',
-            'modules/' . $this->name . '/views/js/front.js',
-            array('position' => 'bottom', 'priority' => 150)
-        );
+        $global = HdGiteService::getGlobalConfig();
+        $phpSelf = isset($this->context->controller->php_self) ? (string) $this->context->controller->php_self : '';
+        $moduleName = (string) Tools::getValue('module');
+
+        $needsAssets = ($moduleName === $this->name)
+            || ($phpSelf === 'index' && !empty($global['display_on_home']))
+            || in_array($phpSelf, array('cart', 'order'), true);
+
+        if ($needsAssets) {
+            $this->context->controller->registerStylesheet(
+                'module-hdgitemanager-front',
+                'modules/' . $this->name . '/views/css/front.css',
+                array('media' => 'all', 'priority' => 150)
+            );
+            $this->context->controller->registerJavascript(
+                'module-hdgitemanager-front',
+                'modules/' . $this->name . '/views/js/front.js',
+                array('position' => 'bottom', 'priority' => 150)
+            );
+        }
     }
 
     public function hookDisplayHome()
@@ -594,14 +635,32 @@ class HdGiteManager extends Module
             }
         }
 
+        $orderState = isset($params['orderStatus']) && $params['orderStatus'] instanceof OrderState
+            ? $params['orderStatus']
+            : new OrderState((int) $order->current_state);
+        $isPaid = (
+            (Validate::isLoadedObject($orderState) && !empty($orderState->paid))
+            || (int) $order->current_state === (int) Configuration::get('PS_OS_PAYMENT')
+            || $order->hasBeenPaid()
+        );
+
         HdGiteService::confirmOrderReservation(
             (int) $cart->id,
             (int) $order->id,
             (int) $customer->id,
             trim($customer->firstname . ' ' . $customer->lastname),
             (string) $customer->email,
-            $phone
+            $phone,
+            $isPaid
         );
+    }
+
+    public function hookActionPaymentConfirmation($params)
+    {
+        $orderId = (int) (isset($params['id_order']) ? $params['id_order'] : 0);
+        if ($orderId > 0) {
+            HdGiteService::markOrderReservationPaid($orderId);
+        }
     }
 
     public function hookActionOrderStatusPostUpdate($params)
@@ -611,7 +670,14 @@ class HdGiteManager extends Module
         }
 
         $orderId = (int) $params['id_order'];
-        $newStatusId = (int) $params['newOrderStatus']->id;
+        $newState = $params['newOrderStatus'];
+        $newStatusId = (int) $newState->id;
+
+        // Paid state -> promote pending/hold reservation to confirmed!
+        if (!empty($newState->paid) || $newStatusId === (int) Configuration::get('PS_OS_PAYMENT')) {
+            HdGiteService::markOrderReservationPaid($orderId);
+            return;
+        }
 
         $cancelledIds = array_filter(array(
             (int) Configuration::get('PS_OS_CANCELED'),
@@ -644,6 +710,7 @@ class HdGiteManager extends Module
             return '';
         }
 
+        HdGiteService::purgeExpiredHolds();
         $res = HdGiteService::getReservationByOrderId($orderId);
         if ($res === null) {
             return '';
@@ -654,6 +721,9 @@ class HdGiteManager extends Module
             'hdg_res' => $res,
             'hdg_checkin_fr' => HdGiteService::formatDateFr((string) $res['check_in']),
             'hdg_checkout_fr' => HdGiteService::formatDateFr((string) $res['check_out']),
+            'hdg_status_label' => HdGiteService::getStatusLabel((string) $res['status']),
+            'hdg_expires_fr' => !empty($res['hold_expires_at']) ? HdGiteService::formatDateTimeFr((string) $res['hold_expires_at']) : '',
+            'hdg_last_reminder_fr' => !empty($res['last_reminder_at']) ? HdGiteService::formatDateTimeFr((string) $res['last_reminder_at']) : '',
         ));
 
         return $this->display(__FILE__, 'views/templates/hook/admin_order.tpl');
@@ -685,6 +755,8 @@ class HdGiteManager extends Module
      */
     public function renderAdminPanel($baseUrl)
     {
+        $this->ensureSchemaUpToDate();
+
         $messages = array();
         $errors = array();
         $activeTab = (string) (Tools::getValue('hdg_tab') ?: 'calendar');
@@ -728,6 +800,10 @@ class HdGiteManager extends Module
         foreach ($reservations as &$r) {
             $r['check_in_fr'] = HdGiteService::formatDateFr((string) $r['check_in']);
             $r['check_out_fr'] = HdGiteService::formatDateFr((string) $r['check_out']);
+            $r['status_label'] = HdGiteService::getStatusLabel((string) $r['status']);
+            $r['hold_expires_fr'] = !empty($r['hold_expires_at']) ? HdGiteService::formatDateTimeFr((string) $r['hold_expires_at']) : '';
+            $r['last_reminder_fr'] = !empty($r['last_reminder_at']) ? HdGiteService::formatDateTimeFr((string) $r['last_reminder_at']) : '';
+            $r['reminder_count'] = isset($r['reminder_count']) ? (int) $r['reminder_count'] : 0;
         }
         unset($r);
 
@@ -748,6 +824,7 @@ class HdGiteManager extends Module
 
         $icalGlobalUrl = $this->context->link->getModuleLink($this->name, 'ical', array('token' => $global['ical_token']), true);
         $icalLodgingUrl = $this->context->link->getModuleLink($this->name, 'ical', array('token' => $global['ical_token'], 'lodging' => $filterLodgingId), true);
+        $cronUrl = $this->context->link->getModuleLink($this->name, 'cron', array('token' => $global['ical_token']), true);
         $dedicatedBookingUrl = $this->context->link->getModuleLink($this->name, 'booking', array(), true);
 
         $this->context->smarty->assign(array(
@@ -768,6 +845,7 @@ class HdGiteManager extends Module
             'hdg_next_month' => $monthStart->modify('+1 month')->format('Y-m'),
             'hdg_ical_global_url' => $icalGlobalUrl,
             'hdg_ical_lodging_url' => $icalLodgingUrl,
+            'hdg_cron_url' => $cronUrl,
             'hdg_booking_url' => $dedicatedBookingUrl,
             'hdg_front_url' => $this->context->link->getPageLink('index', true),
             'hdg_logo_url' => $this->_path . 'logo.png',
@@ -788,6 +866,8 @@ class HdGiteManager extends Module
             Configuration::updateValue('HDGITE_ACCENT_COLOR', preg_match('/^#[0-9a-fA-F]{6}$/', (string) Tools::getValue('accent_color')) ? (string) Tools::getValue('accent_color') : '#3B5949');
             Configuration::updateValue('HDGITE_SECONDARY_COLOR', preg_match('/^#[0-9a-fA-F]{6}$/', (string) Tools::getValue('secondary_color')) ? (string) Tools::getValue('secondary_color') : '#B86B4B');
             Configuration::updateValue('HDGITE_HOLD_MINUTES', (string) max(5, (int) Tools::getValue('hold_minutes')));
+            Configuration::updateValue('HDGITE_PENDING_TIMEOUT_HOURS', (string) max(0, min(720, (int) Tools::getValue('pending_timeout_hours'))));
+            Configuration::updateValue('HDGITE_PENDING_AUTO_CANCEL_ORDER', (int) Tools::getValue('pending_auto_cancel_order') ? '1' : '0');
             Configuration::updateValue('HDGITE_CONTACT_EMAIL', trim((string) Tools::getValue('contact_email')));
             Configuration::updateValue('HDGITE_CONTACT_PHONE', trim((string) Tools::getValue('contact_phone')));
             $messages[] = 'Réglages généraux enregistrés.';
@@ -948,9 +1028,14 @@ class HdGiteManager extends Module
             $lodgingId = (int) Tools::getValue('manual_lodging');
             $checkIn = trim((string) Tools::getValue('manual_check_in'));
             $checkOut = trim((string) Tools::getValue('manual_check_out'));
-            $status = ((string) Tools::getValue('manual_status') === HdGiteService::STATUS_CONFIRMED)
-                ? HdGiteService::STATUS_CONFIRMED
-                : HdGiteService::STATUS_BLOCKED;
+            $rawStatus = (string) Tools::getValue('manual_status');
+            if ($rawStatus === HdGiteService::STATUS_CONFIRMED) {
+                $status = HdGiteService::STATUS_CONFIRMED;
+            } elseif ($rawStatus === HdGiteService::STATUS_PENDING) {
+                $status = HdGiteService::STATUS_PENDING;
+            } else {
+                $status = HdGiteService::STATUS_BLOCKED;
+            }
 
             $dtIn = DateTimeImmutable::createFromFormat('!Y-m-d', $checkIn);
             $dtOut = DateTimeImmutable::createFromFormat('!Y-m-d', $checkOut);
@@ -971,13 +1056,21 @@ class HdGiteManager extends Module
             $touristTax = 0.0;
             $totalPrice = 0.0;
 
-            if ($status === HdGiteService::STATUS_CONFIRMED) {
+            if ($status === HdGiteService::STATUS_CONFIRMED || $status === HdGiteService::STATUS_PENDING) {
                 $quote = HdGiteService::calculateQuote($lodgingId, $checkIn, $checkOut, $adults, $children, array());
                 if (!empty($quote['ok'])) {
                     $nightsTotal = (float) $quote['nights_total'];
                     $cleaningFee = (float) $quote['cleaning_fee'];
                     $touristTax = (float) $quote['tourist_tax'];
                     $totalPrice = (float) $quote['total_price'];
+                }
+            }
+
+            $holdExpiresAt = null;
+            if ($status === HdGiteService::STATUS_PENDING) {
+                $gCfg = HdGiteService::getGlobalConfig();
+                if ((int) $gCfg['pending_timeout_hours'] > 0) {
+                    $holdExpiresAt = date('Y-m-d H:i:s', strtotime('+' . (int) $gCfg['pending_timeout_hours'] . ' hours'));
                 }
             }
 
@@ -1000,7 +1093,9 @@ class HdGiteManager extends Module
                 'extras_json' => '[]',
                 'total_price' => $totalPrice,
                 'status' => pSQL($status),
-                'hold_expires_at' => null,
+                'hold_expires_at' => $holdExpiresAt !== null ? pSQL($holdExpiresAt) : null,
+                'reminder_count' => 0,
+                'last_reminder_at' => null,
                 'guest_name' => pSQL($guestName ?: ($status === HdGiteService::STATUS_BLOCKED ? 'Dates bloquées' : 'Réservation manuelle')),
                 'guest_email' => pSQL(trim((string) Tools::getValue('manual_guest_email'))),
                 'guest_phone' => pSQL(trim((string) Tools::getValue('manual_guest_phone'))),
@@ -1009,7 +1104,33 @@ class HdGiteManager extends Module
                 'date_upd' => pSQL($now),
             ), true);
 
-            $messages[] = $status === HdGiteService::STATUS_BLOCKED ? 'Dates bloquées sur le calendrier.' : 'Réservation manuelle enregistrée.';
+            if ($status === HdGiteService::STATUS_BLOCKED) {
+                $messages[] = 'Dates bloquées sur le calendrier.';
+            } elseif ($status === HdGiteService::STATUS_PENDING) {
+                $messages[] = 'Réservation enregistrée en attente de confirmation.';
+            } else {
+                $messages[] = 'Réservation manuelle confirmée enregistrée.';
+            }
+            return;
+        }
+
+        if ($action === 'send_pending_reminder') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            $res = HdGiteService::sendPendingReminder($id);
+            if (!empty($res['ok'])) {
+                $messages[] = 'E-mail de relance envoyé avec succès à ' . $res['email'] . ' (réservation #' . $id . ').';
+            } else {
+                $errors[] = isset($res['error']) ? $res['error'] : 'Impossible d’envoyer la relance.';
+            }
+            return;
+        }
+
+        if ($action === 'confirm_reservation') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            HdGiteService::confirmReservationById($id);
+            $messages[] = 'Réservation #' . $id . ' passée au statut Confirmée.';
             return;
         }
 
@@ -1017,8 +1138,10 @@ class HdGiteManager extends Module
             $activeTab = 'calendar';
             $db->update(
                 'hdgite_reservation',
-                array('status' => HdGiteService::STATUS_CANCELLED, 'date_upd' => date('Y-m-d H:i:s')),
-                '`id_reservation` = ' . (int) Tools::getValue('id_reservation')
+                array('status' => HdGiteService::STATUS_CANCELLED, 'hold_expires_at' => null, 'date_upd' => date('Y-m-d H:i:s')),
+                '`id_reservation` = ' . (int) Tools::getValue('id_reservation'),
+                1,
+                true
             );
             $messages[] = 'Réservation / blocage annulé (les dates sont libérées).';
             return;
@@ -1056,9 +1179,13 @@ class HdGiteManager extends Module
             while ($cur < $end) {
                 $d = $cur->format('Y-m-d');
                 if ($d >= $monthStart->format('Y-m-d') && $d <= $monthEnd->format('Y-m-d')) {
+                    $label = $res['guest_name'] ?: ($res['status'] === HdGiteService::STATUS_BLOCKED ? 'Bloqué' : 'Réservé');
+                    if ($res['status'] === HdGiteService::STATUS_PENDING) {
+                        $label = 'Attente · ' . $label;
+                    }
                     $dayStatus[$d] = array(
                         'status' => $res['status'],
-                        'label' => $res['guest_name'] ?: ($res['status'] === 'blocked' ? 'Bloqué' : 'Réservé'),
+                        'label' => $label,
                     );
                 }
                 $cur = $cur->modify('+1 day');

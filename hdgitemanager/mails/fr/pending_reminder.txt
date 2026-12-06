@@ -1,0 +1,21 @@
+Bonjour {guest_name},
+
+Nous avons bien enregistré votre demande de réservation pour {lodging_name}.
+Votre séjour est actuellement en attente de réception de votre règlement.
+
+Récapitulatif de votre réservation :
+- Hébergement : {lodging_name}
+- Séjour : du {check_in} au {check_out} ({nights} nuit(s))
+- Voyageurs : {guests_label}
+- Montant total : {total_price}
+- Référence commande : {order_ref}
+
+Important : {deadline_notice}
+
+Si vous avez déjà effectué votre règlement, vous pouvez ignorer ce message : nous confirmerons votre séjour dès réception.
+
+Pour toute question, contactez-nous à {contact_email}{contact_phone_txt}.
+
+À très bientôt,
+{shop_name}
+{shop_url}

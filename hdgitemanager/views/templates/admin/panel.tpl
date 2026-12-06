@@ -91,7 +91,8 @@
           </table>
           <div class="hdg-legend">
             <span><i class="dot free"></i> Libre</span>
-            <span><i class="dot confirmed"></i> Réservé</span>
+            <span><i class="dot confirmed"></i> Confirmée</span>
+            <span><i class="dot pending"></i> En attente de confirmation</span>
             <span><i class="dot blocked"></i> Bloqué</span>
             <span><i class="dot hold"></i> Paiement en cours</span>
           </div>
@@ -130,6 +131,7 @@
               <select name="manual_status" class="form-control">
                 <option value="blocked">Blocage manuel (travaux, usage perso, fermé)</option>
                 <option value="confirmed">Réservation confirmée (téléphone / direct)</option>
+                <option value="pending">En attente de confirmation (paiement à recevoir)</option>
               </select>
             </div>
             <div class="row">
@@ -192,18 +194,45 @@
                   <td>{$r.id_reservation|intval}</td>
                   <td><strong>{$r.lodging_name|escape:'html':'UTF-8'}</strong></td>
                   <td>
-                    {if $r.status == 'confirmed'}<span class="label label-success badge badge-success">Confirmée</span>
-                    {elseif $r.status == 'blocked'}<span class="label label-warning badge badge-warning">Bloqué</span>
-                    {elseif $r.status == 'hold'}<span class="label label-info badge badge-info">En cours</span>
-                    {else}<span class="label label-default badge badge-secondary">Annulée</span>{/if}
+                    {if $r.status == 'confirmed'}
+                      <span class="label label-success badge badge-success">Confirmée</span>
+                    {elseif $r.status == 'pending'}
+                      <span class="label badge hdg-badge-pending">En attente de confirmation</span>
+                      {if $r.hold_expires_fr}
+                        <br><small class="text-muted">Libération auto : {$r.hold_expires_fr|escape:'html':'UTF-8'}</small>
+                      {else}
+                        <br><small class="text-muted">Sans libération auto</small>
+                      {/if}
+                      {if $r.reminder_count > 0}
+                        <br><small class="text-info">{$r.reminder_count|intval} relance(s){if $r.last_reminder_fr} · {$r.last_reminder_fr|escape:'html':'UTF-8'}{/if}</small>
+                      {/if}
+                    {elseif $r.status == 'blocked'}
+                      <span class="label label-warning badge badge-warning">Bloqué</span>
+                    {elseif $r.status == 'hold'}
+                      <span class="label label-info badge badge-info">Paiement en cours</span>
+                    {else}
+                      <span class="label label-default badge badge-secondary">Annulée</span>
+                    {/if}
                   </td>
                   <td>{$r.check_in_fr|escape:'html':'UTF-8'} → {$r.check_out_fr|escape:'html':'UTF-8'}</td>
                   <td>{$r.nights|intval}</td>
-                  <td>{$r.guest_name|escape:'html':'UTF-8'}{if $r.notes}<br><small class="text-muted">{$r.notes|escape:'html':'UTF-8'}</small>{/if}</td>
+                  <td>{$r.guest_name|escape:'html':'UTF-8'}{if $r.guest_email}<br><small class="text-muted">{$r.guest_email|escape:'html':'UTF-8'}</small>{/if}{if $r.notes}<br><small class="text-muted">{$r.notes|escape:'html':'UTF-8'}</small>{/if}</td>
                   <td>{$r.adults|intval} ad.{if $r.children > 0}, {$r.children|intval} enf.{/if}</td>
                   <td>{if $r.total_price > 0}<strong>{$r.total_price|number_format:2:',':' '} €</strong>{else}—{/if}</td>
                   <td>{if $r.id_order}#{$r.id_order|intval}{else}Manuel{/if}</td>
-                  <td>
+                  <td class="hdg-actions-cell">
+                    {if $r.status == 'pending'}
+                      <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;">
+                        <input type="hidden" name="hdg_action" value="send_pending_reminder">
+                        <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                        <button type="submit" class="btn btn-info btn-xs" onclick="return confirm('Envoyer un e-mail de relance au voyageur pour cette réservation en attente ?')">Relancer par mail</button>
+                      </form>
+                      <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;">
+                        <input type="hidden" name="hdg_action" value="confirm_reservation">
+                        <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                        <button type="submit" class="btn btn-success btn-xs" onclick="return confirm('Confirmer définitivement cette période ?')">Confirmer</button>
+                      </form>
+                    {/if}
                     {if $r.status != 'cancelled'}
                       <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;">
                         <input type="hidden" name="hdg_action" value="cancel_reservation">
@@ -560,6 +589,30 @@
             <input type="text" name="contact_phone" class="form-control" value="{$hdg_global.contact_phone|escape:'html':'UTF-8'}">
           </div>
         </div>
+      </div>
+
+      <div class="panel hdg-card">
+        <h3>Réservations en attente de paiement (virement, chèque…)</h3>
+        <div class="row">
+          <div class="col-md-4 form-group">
+            <label>Tempo avant libération automatique (en heures)</label>
+            <input type="number" min="0" max="720" name="pending_timeout_hours" class="form-control" value="{$hdg_global.pending_timeout_hours|intval}">
+            <small class="text-muted">Ex. 72 = 3 jours, 48 = 2 jours. Mettre <strong>0</strong> pour désactiver la libération automatique.</small>
+          </div>
+          <div class="col-md-4 form-group">
+            <label>Annuler la commande PrestaShop à l’expiration</label>
+            <select name="pending_auto_cancel_order" class="form-control">
+              <option value="1" {if $hdg_global.pending_auto_cancel_order}selected{/if}>Oui — passer aussi la commande en Annulée</option>
+              <option value="0" {if !$hdg_global.pending_auto_cancel_order}selected{/if}>Non — libérer uniquement les dates du calendrier</option>
+            </select>
+            <small class="text-muted">Garantit la cohérence entre le calendrier et les commandes non réglées.</small>
+          </div>
+          <div class="col-md-4 form-group">
+            <label>URL CRON optionnelle (libération automatique)</label>
+            <input type="text" class="form-control" readonly value="{$hdg_cron_url|escape:'html':'UTF-8'}" onclick="this.select()">
+            <small class="text-muted">La purge s’exécute automatiquement à chaque visite, mais un CRON horaire assure la libération même sans trafic.</small>
+          </div>
+        </div>
         <button type="submit" class="btn btn-primary">Enregistrer les réglages généraux</button>
       </div>
     </form>
@@ -590,8 +643,8 @@
             <li><strong>Par personne et par nuit</strong> : ex. petit-déjeuner.</li>
           </ul>
 
-          <h4>5. Protection anti-double réservation &amp; paiements</h4>
-          <p>Au clic sur <em>Réserver</em>, un verrou transactionnel SQL bloque les dates pendant la durée configurée (20 min par défaut). Le règlement passe par vos modules de paiement PrestaShop habituels (Stripe, PayPal, PayPlug, virement…) avec facture PDF automatique. Si une commande est annulée ou remboursée, les dates sont libérées automatiquement.</p>
+          <h4>5. Protection anti-double réservation, paiements différés &amp; relance</h4>
+          <p>Au clic sur <em>Réserver</em>, un verrou transactionnel SQL bloque les dates pendant la durée configurée (20 min par défaut). En cas de paiement immédiat (CB, Stripe, PayPal…), la période passe directement à <strong>Confirmée</strong>. En cas de paiement en attente (virement bancaire, chèque…), elle passe à <strong>En attente de confirmation</strong> : les dates restent réservées jusqu’au délai paramétrable (72 h par défaut), passent automatiquement à <strong>Confirmée</strong> dès réception du règlement, ou sont libérées automatiquement à expiration. Un bouton <strong>Relancer par mail</strong> permet d’envoyer en 1 clic un rappel au voyageur directement depuis le tableau des réservations.</p>
 
           <h4>6. Blocage manuel &amp; export iCal (.ics)</h4>
           <p>Bloquez des dates (entretien, famille) ou saisissez une réservation téléphonique depuis l’onglet <em>Calendrier</em>. Copiez les URLs privées <code>.ics</code> dans Google Calendar, Apple Calendar ou Outlook pour suivre votre planning en temps réel.</p>

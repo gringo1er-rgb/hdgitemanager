@@ -14,6 +14,7 @@ if (!defined('_PS_VERSION_')) {
 class HdGiteService
 {
     const STATUS_HOLD = 'hold';
+    const STATUS_PENDING = 'pending';
     const STATUS_CONFIRMED = 'confirmed';
     const STATUS_CANCELLED = 'cancelled';
     const STATUS_BLOCKED = 'blocked';
@@ -25,11 +26,16 @@ class HdGiteService
      */
     public static function getGlobalConfig()
     {
+        $pendingTimeoutRaw = Configuration::get('HDGITE_PENDING_TIMEOUT_HOURS');
+        $pendingAutoCancelRaw = Configuration::get('HDGITE_PENDING_AUTO_CANCEL_ORDER');
+
         return array(
             'display_on_home' => (int) Configuration::get('HDGITE_DISPLAY_ON_HOME'),
             'accent_color' => (string) (Configuration::get('HDGITE_ACCENT_COLOR') ?: '#3B5949'),
             'secondary_color' => (string) (Configuration::get('HDGITE_SECONDARY_COLOR') ?: '#B86B4B'),
             'hold_minutes' => max(5, (int) (Configuration::get('HDGITE_HOLD_MINUTES') ?: 20)),
+            'pending_timeout_hours' => $pendingTimeoutRaw !== false ? max(0, (int) $pendingTimeoutRaw) : 72,
+            'pending_auto_cancel_order' => $pendingAutoCancelRaw !== false ? ((int) $pendingAutoCancelRaw === 1 ? 1 : 0) : 1,
             'contact_email' => (string) (Configuration::get('HDGITE_CONTACT_EMAIL') ?: Configuration::get('PS_SHOP_EMAIL')),
             'contact_phone' => (string) (Configuration::get('HDGITE_CONTACT_PHONE') ?: ''),
             'ical_token' => (string) Configuration::get('HDGITE_ICAL_TOKEN'),
@@ -37,12 +43,20 @@ class HdGiteService
     }
 
     /**
-     * Purge expired temporary checkout holds (and remove their legacy SpecificPrice if PS < 8.1).
+     * Purge expired temporary checkout holds AND expired pending-payment reservations.
+     *
+     * @return array
      */
     public static function purgeExpiredHolds()
     {
         $db = Db::getInstance();
+        $stats = array(
+            'expired_holds' => 0,
+            'expired_pending' => 0,
+            'cancelled_orders' => 0,
+        );
 
+        // 1. Release expired checkout cart holds
         if (self::usesLegacySpecificPrice()) {
             $expired = $db->executeS(
                 'SELECT r.`id_cart`, l.`id_product`
@@ -50,7 +64,9 @@ class HdGiteService
                  INNER JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
                  WHERE r.`status` = "' . pSQL(self::STATUS_HOLD) . '"
                    AND r.`hold_expires_at` IS NOT NULL
-                   AND r.`hold_expires_at` < NOW()'
+                   AND r.`hold_expires_at` < NOW()',
+                true,
+                false
             );
             if (is_array($expired)) {
                 foreach ($expired as $row) {
@@ -66,6 +82,101 @@ class HdGiteService
                AND `hold_expires_at` IS NOT NULL
                AND `hold_expires_at` < NOW()'
         );
+        $stats['expired_holds'] = (int) $db->Affected_Rows();
+
+        // 2. Release expired pending-payment reservations (e.g. unpaid bankwire/check after timeout)
+        $expiredPending = $db->executeS(
+            'SELECT `id_reservation`, `id_order`, `notes`
+             FROM `' . _DB_PREFIX_ . 'hdgite_reservation`
+             WHERE `status` = "' . pSQL(self::STATUS_PENDING) . '"
+               AND `hold_expires_at` IS NOT NULL
+               AND `hold_expires_at` < NOW()',
+            true,
+            false
+        );
+
+        if (is_array($expiredPending) && !empty($expiredPending)) {
+            $cfg = self::getGlobalConfig();
+            $autoCancelOrder = !empty($cfg['pending_auto_cancel_order']);
+            $cancelStateId = (int) Configuration::get('PS_OS_CANCELED');
+            $alreadyCancelledStates = array_filter(array(
+                $cancelStateId,
+                (int) Configuration::get('PS_OS_REFUND'),
+                (int) Configuration::get('PS_OS_ERROR'),
+            ));
+            $nowFr = date('d/m/Y à H\hi');
+
+            foreach ($expiredPending as $row) {
+                $resId = (int) $row['id_reservation'];
+                $orderId = (int) $row['id_order'];
+
+                // Safety check: if linked PrestaShop order was actually paid in the meantime, promote to confirmed!
+                if ($orderId > 0) {
+                    $order = new Order($orderId);
+                    if (Validate::isLoadedObject($order) && ($order->hasBeenPaid() || (int) $order->valid === 1)) {
+                        $db->update(
+                            'hdgite_reservation',
+                            array(
+                                'status' => pSQL(self::STATUS_CONFIRMED),
+                                'hold_expires_at' => null,
+                                'date_upd' => date('Y-m-d H:i:s'),
+                            ),
+                            '`id_reservation` = ' . $resId,
+                            1,
+                            true
+                        );
+                        continue;
+                    }
+                }
+
+                $existingNotes = trim((string) $row['notes']);
+                $autoNote = 'Libération automatique le ' . $nowFr . ' (délai de règlement expiré)';
+                $newNotes = $existingNotes !== '' ? ($existingNotes . "\n" . $autoNote) : $autoNote;
+
+                $db->update(
+                    'hdgite_reservation',
+                    array(
+                        'status' => pSQL(self::STATUS_CANCELLED),
+                        'hold_expires_at' => null,
+                        'notes' => pSQL($newNotes),
+                        'date_upd' => date('Y-m-d H:i:s'),
+                    ),
+                    '`id_reservation` = ' . $resId,
+                    1,
+                    true
+                );
+                $stats['expired_pending']++;
+
+                // Optionally cancel the linked PrestaShop order so order status matches released calendar dates
+                if ($autoCancelOrder && $orderId > 0 && $cancelStateId > 0) {
+                    try {
+                        $order = new Order($orderId);
+                        if (
+                            Validate::isLoadedObject($order)
+                            && !$order->hasBeenPaid()
+                            && !(int) $order->valid
+                            && !in_array((int) $order->current_state, $alreadyCancelledStates, true)
+                        ) {
+                            $history = new OrderHistory();
+                            $history->id_order = $orderId;
+                            $history->changeIdOrderState($cancelStateId, $order, true);
+                            $history->addWithemail(true);
+                            $stats['cancelled_orders']++;
+                        }
+                    } catch (Throwable $e) {
+                        PrestaShopLogger::addLog(
+                            'HD Gîte Manager auto-cancel order #' . $orderId . ' failed: ' . $e->getMessage(),
+                            2,
+                            null,
+                            'Order',
+                            $orderId
+                        );
+                    }
+                }
+            }
+        }
+
+        return $stats;
     }
 
     /**
@@ -291,9 +402,11 @@ class HdGiteService
             'SELECT `check_in`, `check_out`
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation`
              WHERE `id_lodging` = ' . (int) $lodgingId . '
-               AND `status` IN ("' . pSQL(self::STATUS_CONFIRMED) . '", "' . pSQL(self::STATUS_BLOCKED) . '", "' . pSQL(self::STATUS_HOLD) . '")
+               AND `status` IN ("' . pSQL(self::STATUS_CONFIRMED) . '", "' . pSQL(self::STATUS_PENDING) . '", "' . pSQL(self::STATUS_BLOCKED) . '", "' . pSQL(self::STATUS_HOLD) . '")
                AND `check_out` > "' . pSQL($fromDate) . '"
-               AND `check_in` < "' . pSQL($toDate) . '"' . $excludeSql
+               AND `check_in` < "' . pSQL($toDate) . '"' . $excludeSql,
+            true,
+            false
         );
 
         $nights = array();
@@ -340,14 +453,16 @@ class HdGiteService
                 WHERE `id_lodging` = ' . (int) $lodgingId . '
                   AND (
                     `status` IN ("' . pSQL(self::STATUS_CONFIRMED) . '", "' . pSQL(self::STATUS_BLOCKED) . '")
-                    OR (`status` = "' . pSQL(self::STATUS_HOLD) . '" AND (`hold_expires_at` IS NULL OR `hold_expires_at` >= NOW()))
+                    OR (`status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_PENDING) . '") AND (`hold_expires_at` IS NULL OR `hold_expires_at` >= NOW()))
                   )
                   AND `check_in` < "' . pSQL($checkOut) . '"
                   AND `check_out` > "' . pSQL($checkIn) . '"'
                 . $excludeSql
                 . ' LIMIT 1' . $lockSql;
 
-        return (bool) Db::getInstance()->getValue($sql);
+        // Use executeS(..., true, false) — never getValue() — so Db doesn't append LIMIT 1 after FOR UPDATE!
+        $rows = Db::getInstance()->executeS($sql, true, false);
+        return is_array($rows) && !empty($rows);
     }
 
     /**
@@ -643,6 +758,35 @@ class HdGiteService
     }
 
     /**
+     * Get reservation by primary ID.
+     *
+     * @param int $reservationId
+     * @return array|null
+     */
+    public static function getReservationById($reservationId)
+    {
+        if ((int) $reservationId <= 0) {
+            return null;
+        }
+
+        $row = Db::getInstance()->getRow(
+            'SELECT r.*, l.`name` AS `lodging_name`, l.`id_product`, l.`checkin_time`, l.`checkout_time`
+             FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
+             LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
+             WHERE r.`id_reservation` = ' . (int) $reservationId,
+            false
+        );
+
+        if (!is_array($row) || empty($row)) {
+            return null;
+        }
+
+        $decoded = !empty($row['extras_json']) ? json_decode((string) $row['extras_json'], true) : array();
+        $row['extras'] = is_array($decoded) ? $decoded : array();
+        return $row;
+    }
+
+    /**
      * Get reservation linked to a cart.
      *
      * @param int $cartId
@@ -659,8 +803,9 @@ class HdGiteService
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
              WHERE r.`id_cart` = ' . (int) $cartId . '
-               AND r.`status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_CONFIRMED) . '")
-             ORDER BY r.`id_reservation` DESC'
+               AND r.`status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_PENDING) . '", "' . pSQL(self::STATUS_CONFIRMED) . '")
+             ORDER BY r.`id_reservation` DESC',
+            false
         );
 
         if (!is_array($row) || empty($row)) {
@@ -689,7 +834,8 @@ class HdGiteService
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
              WHERE r.`id_order` = ' . (int) $orderId . '
-             ORDER BY r.`id_reservation` DESC'
+             ORDER BY r.`id_reservation` DESC',
+            false
         );
 
         if (!is_array($row) || empty($row)) {
@@ -702,7 +848,9 @@ class HdGiteService
     }
 
     /**
-     * Confirm reservation on validated PrestaShop order.
+     * Attach validated PrestaShop order to the cart reservation:
+     *  - Paid order (CB / Stripe / PayPal instant) -> STATUS_CONFIRMED (no expiration)
+     *  - Awaiting payment (bankwire / check / deferred) -> STATUS_PENDING with configurable auto-release timeout
      *
      * @param int    $cartId
      * @param int    $orderId
@@ -710,24 +858,85 @@ class HdGiteService
      * @param string $guestName
      * @param string $guestEmail
      * @param string $guestPhone
+     * @param bool   $isPaid
      * @return bool
      */
-    public static function confirmOrderReservation($cartId, $orderId, $customerId, $guestName, $guestEmail, $guestPhone = '')
+    public static function confirmOrderReservation($cartId, $orderId, $customerId, $guestName, $guestEmail, $guestPhone = '', $isPaid = true)
     {
         $now = (new DateTimeImmutable())->format('Y-m-d H:i:s');
+        $status = $isPaid ? self::STATUS_CONFIRMED : self::STATUS_PENDING;
+        $expiresAt = null;
+
+        if (!$isPaid) {
+            $cfg = self::getGlobalConfig();
+            $timeoutHours = (int) $cfg['pending_timeout_hours'];
+            if ($timeoutHours > 0) {
+                $expiresAt = (new DateTimeImmutable('+' . $timeoutHours . ' hours'))->format('Y-m-d H:i:s');
+            }
+        }
+
         return Db::getInstance()->update(
             'hdgite_reservation',
             array(
                 'id_order' => (int) $orderId,
                 'id_customer' => (int) $customerId,
-                'status' => pSQL(self::STATUS_CONFIRMED),
-                'hold_expires_at' => null,
+                'status' => pSQL($status),
+                'hold_expires_at' => $expiresAt !== null ? pSQL($expiresAt) : null,
                 'guest_name' => pSQL($guestName),
                 'guest_email' => pSQL($guestEmail),
                 'guest_phone' => pSQL($guestPhone),
                 'date_upd' => pSQL($now),
             ),
-            '`id_cart` = ' . (int) $cartId . ' AND `status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_CONFIRMED) . '")',
+            '`id_cart` = ' . (int) $cartId . ' AND `status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_PENDING) . '", "' . pSQL(self::STATUS_CONFIRMED) . '")',
+            1,
+            true
+        );
+    }
+
+    /**
+     * Promote a pending/hold reservation to confirmed once payment is received.
+     *
+     * @param int $orderId
+     * @return bool
+     */
+    public static function markOrderReservationPaid($orderId)
+    {
+        if ((int) $orderId <= 0) {
+            return false;
+        }
+        $now = (new DateTimeImmutable())->format('Y-m-d H:i:s');
+        return Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'status' => pSQL(self::STATUS_CONFIRMED),
+                'hold_expires_at' => null,
+                'date_upd' => pSQL($now),
+            ),
+            '`id_order` = ' . (int) $orderId . ' AND `status` IN ("' . pSQL(self::STATUS_HOLD) . '", "' . pSQL(self::STATUS_PENDING) . '")',
+            1,
+            true
+        );
+    }
+
+    /**
+     * Manually confirm a pending reservation from Back-Office.
+     *
+     * @param int $reservationId
+     * @return bool
+     */
+    public static function confirmReservationById($reservationId)
+    {
+        if ((int) $reservationId <= 0) {
+            return false;
+        }
+        return Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'status' => pSQL(self::STATUS_CONFIRMED),
+                'hold_expires_at' => null,
+                'date_upd' => date('Y-m-d H:i:s'),
+            ),
+            '`id_reservation` = ' . (int) $reservationId,
             1,
             true
         );
@@ -746,10 +955,236 @@ class HdGiteService
             'hdgite_reservation',
             array(
                 'status' => pSQL(self::STATUS_CANCELLED),
+                'hold_expires_at' => null,
                 'date_upd' => pSQL($now),
             ),
-            '`id_order` = ' . (int) $orderId
+            '`id_order` = ' . (int) $orderId,
+            0,
+            true
         );
+    }
+
+    /**
+     * One-time / upgrade reconciliation: move any legacy 'confirmed' reservation whose linked PrestaShop order
+     * is still awaiting payment (unpaid & not cancelled) into 'pending' status with configured timeout.
+     *
+     * @return int Number of updated reservations
+     */
+    public static function syncUnpaidOrdersToPending()
+    {
+        $db = Db::getInstance();
+        $cfg = self::getGlobalConfig();
+        $timeoutHours = (int) $cfg['pending_timeout_hours'];
+        $cancelledIds = array_filter(array(
+            (int) Configuration::get('PS_OS_CANCELED'),
+            (int) Configuration::get('PS_OS_REFUND'),
+            (int) Configuration::get('PS_OS_ERROR'),
+        ));
+
+        $rows = $db->executeS(
+            'SELECT r.`id_reservation`, r.`id_order`, r.`date_add`
+             FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
+             INNER JOIN `' . _DB_PREFIX_ . 'orders` o ON o.`id_order` = r.`id_order`
+             WHERE r.`status` = "' . pSQL(self::STATUS_CONFIRMED) . '"
+               AND r.`id_order` IS NOT NULL
+               AND r.`id_order` > 0
+               AND o.`valid` = 0',
+            true,
+            false
+        );
+
+        $updated = 0;
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                $order = new Order((int) $row['id_order']);
+                if (!Validate::isLoadedObject($order)) {
+                    continue;
+                }
+                if ($order->hasBeenPaid() || in_array((int) $order->current_state, $cancelledIds, true)) {
+                    continue;
+                }
+
+                $expiresAt = null;
+                if ($timeoutHours > 0) {
+                    $baseTs = strtotime((string) $row['date_add']);
+                    $candidateTs = ($baseTs !== false) ? ($baseTs + ($timeoutHours * 3600)) : 0;
+                    // Never expire immediately on upgrade — guarantee at least the configured window from now if already elapsed
+                    $finalTs = ($candidateTs > time()) ? $candidateTs : (time() + ($timeoutHours * 3600));
+                    $expiresAt = date('Y-m-d H:i:s', $finalTs);
+                }
+
+                $db->update(
+                    'hdgite_reservation',
+                    array(
+                        'status' => pSQL(self::STATUS_PENDING),
+                        'hold_expires_at' => $expiresAt !== null ? pSQL($expiresAt) : null,
+                        'date_upd' => date('Y-m-d H:i:s'),
+                    ),
+                    '`id_reservation` = ' . (int) $row['id_reservation'],
+                    1,
+                    true
+                );
+                $updated++;
+            }
+        }
+
+        return $updated;
+    }
+
+    /**
+     * Send payment reminder e-mail to the guest for a booking in STATUS_PENDING.
+     *
+     * @param int $reservationId
+     * @return array
+     */
+    public static function sendPendingReminder($reservationId)
+    {
+        $res = self::getReservationById((int) $reservationId);
+        if ($res === null) {
+            return array('ok' => false, 'error' => 'Réservation introuvable.');
+        }
+        if ($res['status'] !== self::STATUS_PENDING) {
+            return array('ok' => false, 'error' => 'La relance n’est disponible que pour les réservations en attente de confirmation.');
+        }
+
+        $toEmail = trim((string) $res['guest_email']);
+        $toName = trim((string) $res['guest_name']);
+        $orderRef = !empty($res['id_order']) ? ('#' . (int) $res['id_order']) : ('Réservation #' . (int) $res['id_reservation']);
+        $idLang = (int) (Context::getContext()->language ? Context::getContext()->language->id : Configuration::get('PS_LANG_DEFAULT'));
+        $idShop = (int) (Context::getContext()->shop ? Context::getContext()->shop->id : Configuration::get('PS_SHOP_DEFAULT'));
+
+        if ((int) $res['id_order'] > 0) {
+            $order = new Order((int) $res['id_order']);
+            if (Validate::isLoadedObject($order)) {
+                if (!empty($order->reference)) {
+                    $orderRef = $order->reference . ' (#' . (int) $order->id . ')';
+                }
+                if ((int) $order->id_lang > 0) {
+                    $idLang = (int) $order->id_lang;
+                }
+                if ((int) $order->id_shop > 0) {
+                    $idShop = (int) $order->id_shop;
+                }
+                if ($toEmail === '' && (int) $order->id_customer > 0) {
+                    $customer = new Customer((int) $order->id_customer);
+                    if (Validate::isLoadedObject($customer)) {
+                        $toEmail = trim((string) $customer->email);
+                        if ($toName === '') {
+                            $toName = trim($customer->firstname . ' ' . $customer->lastname);
+                        }
+                    }
+                }
+            }
+        } elseif ($toEmail === '' && (int) $res['id_customer'] > 0) {
+            $customer = new Customer((int) $res['id_customer']);
+            if (Validate::isLoadedObject($customer)) {
+                $toEmail = trim((string) $customer->email);
+                if ($toName === '') {
+                    $toName = trim($customer->firstname . ' ' . $customer->lastname);
+                }
+            }
+        }
+
+        if ($toEmail === '' || !Validate::isEmail($toEmail)) {
+            return array('ok' => false, 'error' => 'Aucune adresse e-mail valide n’est associée à cette réservation.');
+        }
+
+        $cfg = self::getGlobalConfig();
+        $shopName = (string) (Configuration::get('PS_SHOP_NAME', null, null, $idShop) ?: 'Notre gîte');
+        $shopUrl = Tools::getShopDomainSsl(true) . __PS_BASE_URI__;
+        $contactEmail = $cfg['contact_email'] ?: (string) Configuration::get('PS_SHOP_EMAIL', null, null, $idShop);
+        $contactPhone = trim((string) $cfg['contact_phone']);
+
+        // Pick existing mail language directory (fr or en fallback)
+        $mailDir = _PS_MODULE_DIR_ . 'hdgitemanager/mails/';
+        $iso = Language::getIsoById($idLang);
+        if (!$iso || !is_file($mailDir . $iso . '/pending_reminder.html')) {
+            $frId = (int) Language::getIdByIso('fr');
+            if ($frId > 0 && is_file($mailDir . 'fr/pending_reminder.html')) {
+                $idLang = $frId;
+                $iso = 'fr';
+            } else {
+                $enId = (int) Language::getIdByIso('en');
+                if ($enId > 0) {
+                    $idLang = $enId;
+                }
+                $iso = 'en';
+            }
+        }
+
+        $isFr = ($iso === 'fr');
+        $guestsLabel = (int) $res['adults'] . ($isFr ? ' adulte(s)' : ' adult(s)');
+        if ((int) $res['children'] > 0) {
+            $guestsLabel .= ', ' . (int) $res['children'] . ($isFr ? ' enfant(s)' : ' child(ren)');
+        }
+
+        if (!empty($res['hold_expires_at'])) {
+            $expFr = self::formatDateTimeFr((string) $res['hold_expires_at']);
+            $deadlineNotice = $isFr
+                ? ('Vos dates sont maintenues en option jusqu’au ' . $expFr . '. Sans réception de votre règlement d’ici cette échéance, la période sera automatiquement libérée.')
+                : ('Your dates are held until ' . $expFr . '. Without payment by this deadline, the dates will be automatically released.');
+        } else {
+            $deadlineNotice = $isFr
+                ? 'Merci de procéder au règlement afin que nous puissions confirmer définitivement vos dates de séjour.'
+                : 'Please complete your payment so we can definitively confirm your stay dates.';
+        }
+
+        $subject = $isFr
+            ? ('Rappel de règlement — ' . (string) $res['lodging_name'] . ' (' . self::formatDateFr((string) $res['check_in']) . ' → ' . self::formatDateFr((string) $res['check_out']) . ')')
+            : ('Payment reminder — ' . (string) $res['lodging_name'] . ' (' . self::formatDateFr((string) $res['check_in']) . ' → ' . self::formatDateFr((string) $res['check_out']) . ')');
+
+        $vars = array(
+            '{guest_name}' => $toName ?: ($isFr ? 'Client' : 'Guest'),
+            '{lodging_name}' => (string) ($res['lodging_name'] ?: $shopName),
+            '{check_in}' => self::formatDateFr((string) $res['check_in']),
+            '{check_out}' => self::formatDateFr((string) $res['check_out']),
+            '{nights}' => (string) (int) $res['nights'],
+            '{guests_label}' => $guestsLabel,
+            '{total_price}' => number_format((float) $res['total_price'], 2, ',', ' ') . ' €',
+            '{order_ref}' => $orderRef,
+            '{deadline_notice}' => $deadlineNotice,
+            '{contact_email}' => $contactEmail,
+            '{contact_phone_html}' => $contactPhone !== '' ? (' ou par téléphone au <strong>' . htmlspecialchars($contactPhone, ENT_QUOTES, 'UTF-8') . '</strong>') : '',
+            '{contact_phone_txt}' => $contactPhone !== '' ? (' / ' . $contactPhone) : '',
+            '{accent_color}' => $cfg['accent_color'],
+            '{shop_name}' => $shopName,
+            '{shop_url}' => $shopUrl,
+        );
+
+        try {
+            $sent = (bool) Mail::Send(
+                $idLang,
+                'pending_reminder',
+                $subject,
+                $vars,
+                $toEmail,
+                $toName ?: null,
+                null,
+                null,
+                null,
+                null,
+                $mailDir,
+                false,
+                $idShop
+            );
+        } catch (Throwable $e) {
+            PrestaShopLogger::addLog('HD Gîte Manager reminder mail error (res #' . (int) $reservationId . '): ' . $e->getMessage(), 3);
+            return array('ok' => false, 'error' => 'Erreur d’envoi e-mail : ' . $e->getMessage());
+        }
+
+        if (!$sent) {
+            return array('ok' => false, 'error' => 'L’envoi de l’e-mail de relance a échoué (vérifiez la configuration SMTP de PrestaShop).');
+        }
+
+        Db::getInstance()->execute(
+            'UPDATE `' . _DB_PREFIX_ . 'hdgite_reservation`
+             SET `reminder_count` = `reminder_count` + 1,
+                 `last_reminder_at` = NOW(),
+                 `date_upd` = NOW()
+             WHERE `id_reservation` = ' . (int) $reservationId
+        );
+
+        return array('ok' => true, 'email' => $toEmail);
     }
 
     /**
@@ -760,6 +1195,8 @@ class HdGiteService
      */
     public static function generateIcal($lodgingId = 0)
     {
+        self::purgeExpiredHolds();
+
         $calName = (string) Configuration::get('PS_SHOP_NAME');
         $whereLodging = '';
         if ((int) $lodgingId > 0) {
@@ -774,9 +1211,11 @@ class HdGiteService
             'SELECT r.*, l.`name` AS `lodging_name`
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
-             WHERE r.`status` IN ("' . pSQL(self::STATUS_CONFIRMED) . '", "' . pSQL(self::STATUS_BLOCKED) . '")'
+             WHERE r.`status` IN ("' . pSQL(self::STATUS_CONFIRMED) . '", "' . pSQL(self::STATUS_PENDING) . '", "' . pSQL(self::STATUS_BLOCKED) . '")'
             . $whereLodging . '
-             ORDER BY r.`check_in` ASC'
+             ORDER BY r.`check_in` ASC',
+            true,
+            false
         );
 
         $domain = (string) (Configuration::get('PS_SHOP_DOMAIN') ?: 'prestashop.local');
@@ -797,9 +1236,16 @@ class HdGiteService
                 $start = str_replace('-', '', (string) $row['check_in']);
                 $end = str_replace('-', '', (string) $row['check_out']);
                 $prefix = ((int) $lodgingId === 0 && !empty($row['lodging_name'])) ? ('[' . $row['lodging_name'] . '] ') : '';
-                $summary = $prefix . ($row['status'] === self::STATUS_BLOCKED
-                    ? 'Bloqué — ' . ($row['notes'] ?: 'Indisponible')
-                    : 'Réservé — ' . ($row['guest_name'] ?: ('Commande #' . (int) $row['id_order'])));
+                if ($row['status'] === self::STATUS_BLOCKED) {
+                    $summary = $prefix . 'Bloqué — ' . ($row['notes'] ?: 'Indisponible');
+                    $icalStatus = 'CONFIRMED';
+                } elseif ($row['status'] === self::STATUS_PENDING) {
+                    $summary = $prefix . '[En attente] Réservé — ' . ($row['guest_name'] ?: ('Commande #' . (int) $row['id_order']));
+                    $icalStatus = 'TENTATIVE';
+                } else {
+                    $summary = $prefix . 'Réservé — ' . ($row['guest_name'] ?: ('Commande #' . (int) $row['id_order']));
+                    $icalStatus = 'CONFIRMED';
+                }
                 $desc = sprintf(
                     '%d nuit(s), %d adulte(s), %d enfant(s) — Total : %s EUR%s',
                     (int) $row['nights'],
@@ -816,7 +1262,7 @@ class HdGiteService
                 $lines[] = 'DTEND;VALUE=DATE:' . $end;
                 $lines[] = 'SUMMARY:' . self::escapeIcal($summary);
                 $lines[] = 'DESCRIPTION:' . self::escapeIcal($desc);
-                $lines[] = 'STATUS:CONFIRMED';
+                $lines[] = 'STATUS:' . $icalStatus;
                 $lines[] = 'END:VEVENT';
             }
         }
@@ -844,6 +1290,44 @@ class HdGiteService
     {
         $dt = DateTimeImmutable::createFromFormat('!Y-m-d', (string) $ymd);
         return $dt ? $dt->format('d/m/Y') : (string) $ymd;
+    }
+
+    /**
+     * Format YYYY-MM-DD HH:MM:SS as DD/MM/YYYY à HHhMM.
+     *
+     * @param string|null $ymdHis
+     * @return string
+     */
+    public static function formatDateTimeFr($ymdHis)
+    {
+        if (empty($ymdHis)) {
+            return '';
+        }
+        $ts = strtotime((string) $ymdHis);
+        return $ts !== false ? date('d/m/Y à H\hi', $ts) : (string) $ymdHis;
+    }
+
+    /**
+     * Human French label for reservation status.
+     *
+     * @param string $status
+     * @return string
+     */
+    public static function getStatusLabel($status)
+    {
+        switch ($status) {
+            case self::STATUS_CONFIRMED:
+                return 'Confirmée';
+            case self::STATUS_PENDING:
+                return 'En attente de confirmation';
+            case self::STATUS_BLOCKED:
+                return 'Bloqué';
+            case self::STATUS_HOLD:
+                return 'Paiement en cours';
+            case self::STATUS_CANCELLED:
+            default:
+                return 'Annulée';
+        }
     }
 
     /**
