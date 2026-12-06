@@ -30,11 +30,13 @@ class HdgitemanagerCronModuleFrontController extends ModuleFrontController
         }
 
         $stats = HdGiteService::purgeExpiredHolds();
+        $depositRequestsSent = HdGiteService::sendDueDepositRequests();
         echo json_encode(array(
             'ok' => true,
             'expired_holds' => (int) $stats['expired_holds'],
             'expired_pending' => (int) $stats['expired_pending'],
             'cancelled_orders' => (int) $stats['cancelled_orders'],
+            'deposit_requests_sent' => (int) $depositRequestsSent,
             'timestamp' => date('Y-m-d H:i:s'),
         ));
         exit;

@@ -2,8 +2,8 @@
 <module>
     <name>hdgitemanager</name>
     <displayName><![CDATA[HD Gîte Manager — Gestion & Réservation de Gîtes]]></displayName>
-    <version><![CDATA[1.1.0]]></version>
-    <description><![CDATA[Transformez PrestaShop (1.7 à 9.x) en vitrine et plateforme de réservation autonome pour un ou plusieurs gîtes : calendrier interactif, saisons, frais de ménage, taxe de séjour, options, statut en attente de confirmation avec tempo de libération automatique et relance e-mail, verrou anti-double réservation et flux iCal.]]></description>
+    <version><![CDATA[1.2.0]]></version>
+    <description><![CDATA[Transformez PrestaShop (1.7 à 9.x) en vitrine et plateforme de réservation autonome pour un ou plusieurs gîtes : calendrier interactif, saisons, frais de ménage, taxe de séjour, options, statut en attente de confirmation avec tempo et relance mail, gestion complète des cautions, verrou anti-double réservation et flux iCal.]]></description>
     <author><![CDATA[Hervé D]]></author>
     <tab><![CDATA[front_office_features]]></tab>
     <is_configurable>1</is_configurable>

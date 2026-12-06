@@ -19,6 +19,17 @@ class HdGiteService
     const STATUS_CANCELLED = 'cancelled';
     const STATUS_BLOCKED = 'blocked';
 
+    const DEPOSIT_MODE_NONE = 'none';
+    const DEPOSIT_MODE_ONSITE = 'onsite_check';
+    const DEPOSIT_MODE_TRANSFER = 'bank_transfer';
+    const DEPOSIT_MODE_EXTERNAL = 'external_link';
+
+    const DEPOSIT_STATUS_NONE = 'none';
+    const DEPOSIT_STATUS_PENDING = 'pending';
+    const DEPOSIT_STATUS_RECEIVED = 'received';
+    const DEPOSIT_STATUS_RETURNED = 'returned';
+    const DEPOSIT_STATUS_RETAINED = 'retained';
+
     /**
      * Global module settings.
      *
@@ -28,6 +39,7 @@ class HdGiteService
     {
         $pendingTimeoutRaw = Configuration::get('HDGITE_PENDING_TIMEOUT_HOURS');
         $pendingAutoCancelRaw = Configuration::get('HDGITE_PENDING_AUTO_CANCEL_ORDER');
+        $depositAutoDaysRaw = Configuration::get('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS');
 
         return array(
             'display_on_home' => (int) Configuration::get('HDGITE_DISPLAY_ON_HOME'),
@@ -36,6 +48,7 @@ class HdGiteService
             'hold_minutes' => max(5, (int) (Configuration::get('HDGITE_HOLD_MINUTES') ?: 20)),
             'pending_timeout_hours' => $pendingTimeoutRaw !== false ? max(0, (int) $pendingTimeoutRaw) : 72,
             'pending_auto_cancel_order' => $pendingAutoCancelRaw !== false ? ((int) $pendingAutoCancelRaw === 1 ? 1 : 0) : 1,
+            'deposit_auto_request_days' => $depositAutoDaysRaw !== false ? max(0, (int) $depositAutoDaysRaw) : 0,
             'contact_email' => (string) (Configuration::get('HDGITE_CONTACT_EMAIL') ?: Configuration::get('PS_SHOP_EMAIL')),
             'contact_phone' => (string) (Configuration::get('HDGITE_CONTACT_PHONE') ?: ''),
             'ical_token' => (string) Configuration::get('HDGITE_ICAL_TOKEN'),
@@ -646,6 +659,14 @@ class HdGiteService
         $extrasTotal = round($extrasTotal, 2);
         $totalPrice = round($nightsTotal + $cleaningFee + $touristTax + $extrasTotal, 2);
 
+        $depositMode = isset($lodging['deposit_mode']) ? (string) $lodging['deposit_mode'] : self::DEPOSIT_MODE_NONE;
+        $depositAmount = ($depositMode !== self::DEPOSIT_MODE_NONE && isset($lodging['deposit_amount']))
+            ? round(max(0.0, (float) $lodging['deposit_amount']), 2)
+            : 0.0;
+        if ($depositAmount <= 0) {
+            $depositMode = self::DEPOSIT_MODE_NONE;
+        }
+
         return array(
             'ok' => true,
             'id_lodging' => (int) $lodgingId,
@@ -664,6 +685,10 @@ class HdGiteService
             'extras' => $selectedExtras,
             'extras_total' => $extrasTotal,
             'total_price' => $totalPrice,
+            'deposit_amount' => $depositAmount,
+            'deposit_mode' => $depositMode,
+            'deposit_mode_label' => self::getDepositModeLabel($depositMode, true),
+            'deposit_instructions' => isset($lodging['deposit_instructions']) ? (string) $lodging['deposit_instructions'] : '',
             'checkin_time' => (string) $lodging['checkin_time'],
             'checkout_time' => (string) $lodging['checkout_time'],
         );
@@ -713,6 +738,10 @@ class HdGiteService
                  WHERE `id_cart` = ' . (int) $cartId . ' AND `status` = "' . pSQL(self::STATUS_HOLD) . '"'
             );
 
+            $depAmount = isset($quote['deposit_amount']) ? round((float) $quote['deposit_amount'], 2) : 0.0;
+            $depMode = isset($quote['deposit_mode']) ? (string) $quote['deposit_mode'] : self::DEPOSIT_MODE_NONE;
+            $depStatus = ($depAmount > 0 && $depMode !== self::DEPOSIT_MODE_NONE) ? self::DEPOSIT_STATUS_PENDING : self::DEPOSIT_STATUS_NONE;
+
             $ok = $db->insert('hdgite_reservation', array(
                 'id_lodging' => (int) $lodgingId,
                 'id_cart' => (int) $cartId,
@@ -729,6 +758,9 @@ class HdGiteService
                 'extras_total' => (float) $quote['extras_total'],
                 'extras_json' => pSQL(json_encode($quote['extras'])),
                 'total_price' => (float) $quote['total_price'],
+                'deposit_amount' => $depAmount,
+                'deposit_mode' => pSQL($depMode),
+                'deposit_status' => pSQL($depStatus),
                 'status' => pSQL(self::STATUS_HOLD),
                 'hold_expires_at' => pSQL($expiresAt),
                 'date_add' => pSQL($now),
@@ -770,7 +802,8 @@ class HdGiteService
         }
 
         $row = Db::getInstance()->getRow(
-            'SELECT r.*, l.`name` AS `lodging_name`, l.`id_product`, l.`checkin_time`, l.`checkout_time`
+            'SELECT r.*, l.`name` AS `lodging_name`, l.`id_product`, l.`checkin_time`, l.`checkout_time`,
+                    l.`deposit_external_url`, l.`deposit_instructions`
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
              WHERE r.`id_reservation` = ' . (int) $reservationId,
@@ -799,7 +832,8 @@ class HdGiteService
         }
 
         $row = Db::getInstance()->getRow(
-            'SELECT r.*, l.`name` AS `lodging_name`, l.`id_product`, l.`checkin_time`, l.`checkout_time`
+            'SELECT r.*, l.`name` AS `lodging_name`, l.`id_product`, l.`checkin_time`, l.`checkout_time`,
+                    l.`deposit_external_url`, l.`deposit_instructions`
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
              WHERE r.`id_cart` = ' . (int) $cartId . '
@@ -830,7 +864,7 @@ class HdGiteService
         }
 
         $row = Db::getInstance()->getRow(
-            'SELECT r.*, l.`name` AS `lodging_name`
+            'SELECT r.*, l.`name` AS `lodging_name`, l.`deposit_external_url`, l.`deposit_instructions`
              FROM `' . _DB_PREFIX_ . 'hdgite_reservation` r
              LEFT JOIN `' . _DB_PREFIX_ . 'hdgite_lodging` l ON l.`id_lodging` = r.`id_lodging`
              WHERE r.`id_order` = ' . (int) $orderId . '
@@ -1328,6 +1362,430 @@ class HdGiteService
             default:
                 return 'Annulée';
         }
+    }
+
+    /**
+     * Human label for security deposit collection mode.
+     *
+     * @param string $mode
+     * @param bool   $isFr
+     * @return string
+     */
+    public static function getDepositModeLabel($mode, $isFr = true)
+    {
+        switch ($mode) {
+            case self::DEPOSIT_MODE_ONSITE:
+                return $isFr ? 'Chèque non encaissé / espèces à l’arrivée' : 'Uncashed check / cash on arrival';
+            case self::DEPOSIT_MODE_TRANSFER:
+                return $isFr ? 'Virement bancaire avant l’arrivée' : 'Bank transfer before arrival';
+            case self::DEPOSIT_MODE_EXTERNAL:
+                return $isFr ? 'Empreinte CB sans débit (lien sécurisé)' : 'Card hold without debit (secure link)';
+            case self::DEPOSIT_MODE_NONE:
+            default:
+                return $isFr ? 'Aucune caution' : 'No deposit';
+        }
+    }
+
+    /**
+     * Human French label for security deposit status.
+     *
+     * @param string $status
+     * @return string
+     */
+    public static function getDepositStatusLabel($status)
+    {
+        switch ($status) {
+            case self::DEPOSIT_STATUS_PENDING:
+                return 'À recevoir';
+            case self::DEPOSIT_STATUS_RECEIVED:
+                return 'Reçue / Active';
+            case self::DEPOSIT_STATUS_RETURNED:
+                return 'Restituée';
+            case self::DEPOSIT_STATUS_RETAINED:
+                return 'Retenue';
+            case self::DEPOSIT_STATUS_NONE:
+            default:
+                return 'Aucune';
+        }
+    }
+
+    /**
+     * Resolve recipient email, name, order reference, lang & shop for any reservation.
+     *
+     * @param array $res
+     * @return array
+     */
+    private static function resolveReservationRecipient(array $res)
+    {
+        $toEmail = trim((string) $res['guest_email']);
+        $toName = trim((string) $res['guest_name']);
+        $orderRef = !empty($res['id_order']) ? ('#' . (int) $res['id_order']) : ('Réservation #' . (int) $res['id_reservation']);
+        $idLang = (int) (Context::getContext()->language ? Context::getContext()->language->id : Configuration::get('PS_LANG_DEFAULT'));
+        $idShop = (int) (Context::getContext()->shop ? Context::getContext()->shop->id : Configuration::get('PS_SHOP_DEFAULT'));
+
+        if ((int) $res['id_order'] > 0) {
+            $order = new Order((int) $res['id_order']);
+            if (Validate::isLoadedObject($order)) {
+                if (!empty($order->reference)) {
+                    $orderRef = $order->reference . ' (#' . (int) $order->id . ')';
+                }
+                if ((int) $order->id_lang > 0) {
+                    $idLang = (int) $order->id_lang;
+                }
+                if ((int) $order->id_shop > 0) {
+                    $idShop = (int) $order->id_shop;
+                }
+                if ($toEmail === '' && (int) $order->id_customer > 0) {
+                    $customer = new Customer((int) $order->id_customer);
+                    if (Validate::isLoadedObject($customer)) {
+                        $toEmail = trim((string) $customer->email);
+                        if ($toName === '') {
+                            $toName = trim($customer->firstname . ' ' . $customer->lastname);
+                        }
+                    }
+                }
+            }
+        } elseif ($toEmail === '' && (int) $res['id_customer'] > 0) {
+            $customer = new Customer((int) $res['id_customer']);
+            if (Validate::isLoadedObject($customer)) {
+                $toEmail = trim((string) $customer->email);
+                if ($toName === '') {
+                    $toName = trim($customer->firstname . ' ' . $customer->lastname);
+                }
+            }
+        }
+
+        return array(
+            'email' => $toEmail,
+            'name' => $toName,
+            'order_ref' => $orderRef,
+            'id_lang' => $idLang,
+            'id_shop' => $idShop,
+        );
+    }
+
+    /**
+     * Pick mail language available in mails/ directory (fr or en fallback).
+     *
+     * @param int    $idLang
+     * @param string $template
+     * @return array
+     */
+    private static function resolveMailLang($idLang, $template)
+    {
+        $mailDir = _PS_MODULE_DIR_ . 'hdgitemanager/mails/';
+        $iso = Language::getIsoById((int) $idLang);
+        if (!$iso || !is_file($mailDir . $iso . '/' . $template . '.html')) {
+            $frId = (int) Language::getIdByIso('fr');
+            if ($frId > 0 && is_file($mailDir . 'fr/' . $template . '.html')) {
+                return array('id_lang' => $frId, 'iso' => 'fr', 'dir' => $mailDir);
+            }
+            $enId = (int) Language::getIdByIso('en');
+            return array('id_lang' => $enId > 0 ? $enId : (int) $idLang, 'iso' => 'en', 'dir' => $mailDir);
+        }
+        return array('id_lang' => (int) $idLang, 'iso' => (string) $iso, 'dir' => $mailDir);
+    }
+
+    /**
+     * Send security deposit request e-mail to the guest (manual 1-click or auto CRON J-X).
+     *
+     * @param int $reservationId
+     * @return array
+     */
+    public static function sendDepositRequest($reservationId)
+    {
+        $res = self::getReservationById((int) $reservationId);
+        if ($res === null) {
+            return array('ok' => false, 'error' => 'Réservation introuvable.');
+        }
+        $depAmount = round((float) (isset($res['deposit_amount']) ? $res['deposit_amount'] : 0), 2);
+        if ($depAmount <= 0 || $res['deposit_status'] === self::DEPOSIT_STATUS_NONE) {
+            return array('ok' => false, 'error' => 'Aucune caution n’est configurée sur cette réservation.');
+        }
+
+        $rec = self::resolveReservationRecipient($res);
+        if ($rec['email'] === '' || !Validate::isEmail($rec['email'])) {
+            return array('ok' => false, 'error' => 'Aucune adresse e-mail valide n’est associée à cette réservation.');
+        }
+
+        $ml = self::resolveMailLang($rec['id_lang'], 'deposit_request');
+        $isFr = ($ml['iso'] === 'fr');
+        $cfg = self::getGlobalConfig();
+        $shopName = (string) (Configuration::get('PS_SHOP_NAME', null, null, $rec['id_shop']) ?: 'Notre gîte');
+        $shopUrl = Tools::getShopDomainSsl(true) . __PS_BASE_URI__;
+        $contactEmail = $cfg['contact_email'] ?: (string) Configuration::get('PS_SHOP_EMAIL', null, null, $rec['id_shop']);
+        $contactPhone = trim((string) $cfg['contact_phone']);
+
+        $instructions = trim((string) (isset($res['deposit_instructions']) ? $res['deposit_instructions'] : ''));
+        $instructionsHtml = $instructions !== ''
+            ? ('<div style="background:#fff8e6;border:1px solid #f0d58c;border-radius:8px;padding:14px 16px;margin:0 0 18px;color:#5c4200;"><strong>Modalités :</strong><br>' . nl2br(htmlspecialchars($instructions, ENT_QUOTES, 'UTF-8')) . '</div>')
+            : '';
+        $instructionsTxt = $instructions !== '' ? ("\nModalités : " . $instructions . "\n") : '';
+
+        $extUrl = trim((string) (isset($res['deposit_external_url']) ? $res['deposit_external_url'] : ''));
+        $linkBtnHtml = '';
+        $linkTxt = '';
+        if ($extUrl !== '' && preg_match('#^https?://#i', $extUrl)) {
+            $ctaLabel = $isFr ? 'Déposer ma caution sécurisée' : 'Complete my security deposit';
+            $linkBtnHtml = '<p style="text-align:center;margin:20px 0;"><a href="' . htmlspecialchars($extUrl, ENT_QUOTES, 'UTF-8') . '" style="display:inline-block;background:' . htmlspecialchars($cfg['secondary_color'], ENT_QUOTES, 'UTF-8') . ';color:#ffffff;text-decoration:none;font-weight:700;padding:13px 24px;border-radius:8px;">' . $ctaLabel . '</a></p>';
+            $linkTxt = "\n" . ($isFr ? 'Lien sécurisé pour déposer votre caution : ' : 'Secure deposit link: ') . $extUrl . "\n";
+        }
+
+        $depMode = isset($res['deposit_mode']) ? (string) $res['deposit_mode'] : self::DEPOSIT_MODE_ONSITE;
+        $depAmountFmt = number_format($depAmount, 2, ',', ' ') . ' €';
+        $subject = $isFr
+            ? ('Dépôt de garantie (' . $depAmountFmt . ') — ' . (string) $res['lodging_name'])
+            : ('Security deposit (' . $depAmountFmt . ') — ' . (string) $res['lodging_name']);
+
+        $vars = array(
+            '{guest_name}' => $rec['name'] ?: ($isFr ? 'Client' : 'Guest'),
+            '{lodging_name}' => (string) ($res['lodging_name'] ?: $shopName),
+            '{check_in}' => self::formatDateFr((string) $res['check_in']),
+            '{check_out}' => self::formatDateFr((string) $res['check_out']),
+            '{nights}' => (string) (int) $res['nights'],
+            '{deposit_amount}' => $depAmountFmt,
+            '{deposit_mode_label}' => self::getDepositModeLabel($depMode, $isFr),
+            '{order_ref}' => $rec['order_ref'],
+            '{deposit_instructions_html}' => $instructionsHtml,
+            '{deposit_instructions_txt}' => $instructionsTxt,
+            '{deposit_link_button_html}' => $linkBtnHtml,
+            '{deposit_link_txt}' => $linkTxt,
+            '{contact_email}' => $contactEmail,
+            '{contact_phone_html}' => $contactPhone !== '' ? (' ou par téléphone au <strong>' . htmlspecialchars($contactPhone, ENT_QUOTES, 'UTF-8') . '</strong>') : '',
+            '{contact_phone_txt}' => $contactPhone !== '' ? (' / ' . $contactPhone) : '',
+            '{accent_color}' => $cfg['accent_color'],
+            '{shop_name}' => $shopName,
+            '{shop_url}' => $shopUrl,
+        );
+
+        try {
+            $sent = (bool) Mail::Send(
+                $ml['id_lang'],
+                'deposit_request',
+                $subject,
+                $vars,
+                $rec['email'],
+                $rec['name'] ?: null,
+                null,
+                null,
+                null,
+                null,
+                $ml['dir'],
+                false,
+                $rec['id_shop']
+            );
+        } catch (Throwable $e) {
+            PrestaShopLogger::addLog('HD Gîte Manager deposit request mail error (res #' . (int) $reservationId . '): ' . $e->getMessage(), 3);
+            return array('ok' => false, 'error' => 'Erreur d’envoi e-mail : ' . $e->getMessage());
+        }
+
+        if (!$sent) {
+            return array('ok' => false, 'error' => 'L’envoi de la demande de caution a échoué (vérifiez la configuration SMTP).');
+        }
+
+        Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'deposit_requested_at' => date('Y-m-d H:i:s'),
+                'date_upd' => date('Y-m-d H:i:s'),
+            ),
+            '`id_reservation` = ' . (int) $reservationId,
+            1,
+            true
+        );
+
+        return array('ok' => true, 'email' => $rec['email']);
+    }
+
+    /**
+     * Mark security deposit as received / active (with optional check/wire/Swikly reference).
+     *
+     * @param int    $reservationId
+     * @param string $reference
+     * @return bool
+     */
+    public static function markDepositReceived($reservationId, $reference = '')
+    {
+        $now = date('Y-m-d H:i:s');
+        return Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'deposit_status' => pSQL(self::DEPOSIT_STATUS_RECEIVED),
+                'deposit_reference' => pSQL(trim((string) $reference)),
+                'deposit_retained_amount' => 0.00,
+                'deposit_updated_at' => pSQL($now),
+                'date_upd' => pSQL($now),
+            ),
+            '`id_reservation` = ' . (int) $reservationId,
+            1,
+            true
+        );
+    }
+
+    /**
+     * Mark security deposit as fully returned / released, and optionally email the guest.
+     *
+     * @param int  $reservationId
+     * @param bool $sendEmail
+     * @return array
+     */
+    public static function markDepositReturned($reservationId, $sendEmail = true)
+    {
+        $res = self::getReservationById((int) $reservationId);
+        if ($res === null) {
+            return array('ok' => false, 'error' => 'Réservation introuvable.');
+        }
+
+        $now = date('Y-m-d H:i:s');
+        Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'deposit_status' => pSQL(self::DEPOSIT_STATUS_RETURNED),
+                'deposit_retained_amount' => 0.00,
+                'deposit_updated_at' => pSQL($now),
+                'date_upd' => pSQL($now),
+            ),
+            '`id_reservation` = ' . (int) $reservationId,
+            1,
+            true
+        );
+
+        $mailSent = false;
+        if ($sendEmail) {
+            $rec = self::resolveReservationRecipient($res);
+            if ($rec['email'] !== '' && Validate::isEmail($rec['email'])) {
+                $ml = self::resolveMailLang($rec['id_lang'], 'deposit_returned');
+                $isFr = ($ml['iso'] === 'fr');
+                $cfg = self::getGlobalConfig();
+                $shopName = (string) (Configuration::get('PS_SHOP_NAME', null, null, $rec['id_shop']) ?: 'Notre gîte');
+                $shopUrl = Tools::getShopDomainSsl(true) . __PS_BASE_URI__;
+                $contactEmail = $cfg['contact_email'] ?: (string) Configuration::get('PS_SHOP_EMAIL', null, null, $rec['id_shop']);
+                $contactPhone = trim((string) $cfg['contact_phone']);
+                $depAmountFmt = number_format((float) $res['deposit_amount'], 2, ',', ' ') . ' €';
+                $depRef = trim((string) (isset($res['deposit_reference']) ? $res['deposit_reference'] : ''));
+
+                $subject = $isFr
+                    ? ('Caution restituée (' . $depAmountFmt . ') — ' . (string) $res['lodging_name'])
+                    : ('Security deposit released (' . $depAmountFmt . ') — ' . (string) $res['lodging_name']);
+
+                $vars = array(
+                    '{guest_name}' => $rec['name'] ?: ($isFr ? 'Client' : 'Guest'),
+                    '{lodging_name}' => (string) ($res['lodging_name'] ?: $shopName),
+                    '{check_in}' => self::formatDateFr((string) $res['check_in']),
+                    '{check_out}' => self::formatDateFr((string) $res['check_out']),
+                    '{deposit_amount}' => $depAmountFmt,
+                    '{deposit_mode_label}' => self::getDepositModeLabel((string) $res['deposit_mode'], $isFr),
+                    '{deposit_ref_label}' => $depRef !== '' ? (' — réf. ' . $depRef) : '',
+                    '{contact_email}' => $contactEmail,
+                    '{contact_phone_html}' => $contactPhone !== '' ? (' ou au <strong>' . htmlspecialchars($contactPhone, ENT_QUOTES, 'UTF-8') . '</strong>') : '',
+                    '{contact_phone_txt}' => $contactPhone !== '' ? (' / ' . $contactPhone) : '',
+                    '{accent_color}' => $cfg['accent_color'],
+                    '{shop_name}' => $shopName,
+                    '{shop_url}' => $shopUrl,
+                );
+
+                try {
+                    $mailSent = (bool) Mail::Send(
+                        $ml['id_lang'],
+                        'deposit_returned',
+                        $subject,
+                        $vars,
+                        $rec['email'],
+                        $rec['name'] ?: null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        $ml['dir'],
+                        false,
+                        $rec['id_shop']
+                    );
+                } catch (Throwable $e) {
+                    $mailSent = false;
+                }
+            }
+        }
+
+        return array('ok' => true, 'mail_sent' => $mailSent);
+    }
+
+    /**
+     * Mark security deposit as partially or fully retained with amount & reason.
+     *
+     * @param int    $reservationId
+     * @param float  $retainedAmount
+     * @param string $reason
+     * @return array
+     */
+    public static function markDepositRetained($reservationId, $retainedAmount, $reason = '')
+    {
+        $res = self::getReservationById((int) $reservationId);
+        if ($res === null) {
+            return array('ok' => false, 'error' => 'Réservation introuvable.');
+        }
+
+        $maxDep = round((float) $res['deposit_amount'], 2);
+        $ret = round(max(0.01, (float) $retainedAmount), 2);
+        if ($maxDep > 0 && $ret > $maxDep) {
+            $ret = $maxDep;
+        }
+
+        $now = date('Y-m-d H:i:s');
+        Db::getInstance()->update(
+            'hdgite_reservation',
+            array(
+                'deposit_status' => pSQL(self::DEPOSIT_STATUS_RETAINED),
+                'deposit_retained_amount' => $ret,
+                'deposit_notes' => pSQL(trim((string) $reason)),
+                'deposit_updated_at' => pSQL($now),
+                'date_upd' => pSQL($now),
+            ),
+            '`id_reservation` = ' . (int) $reservationId,
+            1,
+            true
+        );
+
+        return array('ok' => true, 'retained_amount' => $ret);
+    }
+
+    /**
+     * CRON helper: automatically send deposit requests for confirmed bookings arriving within X days.
+     *
+     * @return int Number of deposit request emails sent
+     */
+    public static function sendDueDepositRequests()
+    {
+        $cfg = self::getGlobalConfig();
+        $days = (int) $cfg['deposit_auto_request_days'];
+        if ($days <= 0) {
+            return 0;
+        }
+
+        $rows = Db::getInstance()->executeS(
+            'SELECT `id_reservation`
+             FROM `' . _DB_PREFIX_ . 'hdgite_reservation`
+             WHERE `status` = "' . pSQL(self::STATUS_CONFIRMED) . '"
+               AND `deposit_status` = "' . pSQL(self::DEPOSIT_STATUS_PENDING) . '"
+               AND `deposit_amount` > 0
+               AND `deposit_requested_at` IS NULL
+               AND `check_in` >= CURDATE()
+               AND `check_in` <= DATE_ADD(CURDATE(), INTERVAL ' . (int) $days . ' DAY)
+             ORDER BY `check_in` ASC
+             LIMIT 30',
+            true,
+            false
+        );
+
+        $sent = 0;
+        if (is_array($rows)) {
+            foreach ($rows as $row) {
+                $r = self::sendDepositRequest((int) $row['id_reservation']);
+                if (!empty($r['ok'])) {
+                    $sent++;
+                }
+            }
+        }
+        return $sent;
     }
 
     /**

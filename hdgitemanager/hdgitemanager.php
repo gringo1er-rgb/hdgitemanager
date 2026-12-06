@@ -22,7 +22,7 @@ class HdGiteManager extends Module
     {
         $this->name = 'hdgitemanager';
         $this->tab = 'front_office_features';
-        $this->version = '1.1.0';
+        $this->version = '1.2.0';
         $this->author = 'Hervé D';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = array(
@@ -101,6 +101,10 @@ class HdGiteManager extends Module
             `max_guests` INT UNSIGNED NOT NULL DEFAULT 6,
             `cleaning_fee` DECIMAL(10,2) NOT NULL DEFAULT 60.00,
             `tourist_tax` DECIMAL(10,2) NOT NULL DEFAULT 1.50,
+            `deposit_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            `deposit_mode` VARCHAR(32) NOT NULL DEFAULT "none",
+            `deposit_external_url` VARCHAR(255) NOT NULL DEFAULT "",
+            `deposit_instructions` TEXT NULL,
             `checkin_time` VARCHAR(32) NOT NULL DEFAULT "16h00",
             `checkout_time` VARCHAR(32) NOT NULL DEFAULT "10h00",
             `active` TINYINT(1) NOT NULL DEFAULT 1,
@@ -155,6 +159,14 @@ class HdGiteManager extends Module
             `extras_total` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
             `extras_json` TEXT NULL,
             `total_price` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            `deposit_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            `deposit_mode` VARCHAR(32) NOT NULL DEFAULT "none",
+            `deposit_status` VARCHAR(24) NOT NULL DEFAULT "none",
+            `deposit_reference` VARCHAR(120) NOT NULL DEFAULT "",
+            `deposit_retained_amount` DECIMAL(10,2) NOT NULL DEFAULT 0.00,
+            `deposit_notes` TEXT NULL,
+            `deposit_requested_at` DATETIME NULL DEFAULT NULL,
+            `deposit_updated_at` DATETIME NULL DEFAULT NULL,
             `status` VARCHAR(20) NOT NULL DEFAULT "hold",
             `hold_expires_at` DATETIME NULL DEFAULT NULL,
             `reminder_count` INT UNSIGNED NOT NULL DEFAULT 0,
@@ -190,6 +202,7 @@ class HdGiteManager extends Module
             'HDGITE_HOLD_MINUTES' => '20',
             'HDGITE_PENDING_TIMEOUT_HOURS' => '72',
             'HDGITE_PENDING_AUTO_CANCEL_ORDER' => '1',
+            'HDGITE_DEPOSIT_AUTO_REQUEST_DAYS' => '0',
             'HDGITE_CONTACT_EMAIL' => (string) Configuration::get('PS_SHOP_EMAIL'),
             'HDGITE_CONTACT_PHONE' => '',
             'HDGITE_ICAL_TOKEN' => $token,
@@ -406,21 +419,44 @@ class HdGiteManager extends Module
     }
 
     /**
-     * Ensure 1.1.0 schema columns & defaults exist even after direct file deployment.
+     * Ensure 1.1.0 & 1.2.0 schema columns & defaults exist even after direct file deployment.
      */
     public function ensureSchemaUpToDate()
     {
         $db = Db::getInstance();
-        $table = _DB_PREFIX_ . 'hdgite_reservation';
+        $resTable = _DB_PREFIX_ . 'hdgite_reservation';
+        $lodgTable = _DB_PREFIX_ . 'hdgite_lodging';
 
-        $hasCount = $db->executeS('SHOW COLUMNS FROM `' . $table . '` LIKE "reminder_count"', true, false);
-        if (!is_array($hasCount) || empty($hasCount)) {
-            $db->execute('ALTER TABLE `' . $table . '` ADD `reminder_count` INT UNSIGNED NOT NULL DEFAULT 0 AFTER `hold_expires_at`');
+        $resCols = array(
+            'reminder_count' => 'INT UNSIGNED NOT NULL DEFAULT 0 AFTER `hold_expires_at`',
+            'last_reminder_at' => 'DATETIME NULL DEFAULT NULL AFTER `reminder_count`',
+            'deposit_amount' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER `total_price`',
+            'deposit_mode' => 'VARCHAR(32) NOT NULL DEFAULT "none" AFTER `deposit_amount`',
+            'deposit_status' => 'VARCHAR(24) NOT NULL DEFAULT "none" AFTER `deposit_mode`',
+            'deposit_reference' => 'VARCHAR(120) NOT NULL DEFAULT "" AFTER `deposit_status`',
+            'deposit_retained_amount' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER `deposit_reference`',
+            'deposit_notes' => 'TEXT NULL AFTER `deposit_retained_amount`',
+            'deposit_requested_at' => 'DATETIME NULL DEFAULT NULL AFTER `deposit_notes`',
+            'deposit_updated_at' => 'DATETIME NULL DEFAULT NULL AFTER `deposit_requested_at`',
+        );
+        foreach ($resCols as $col => $def) {
+            $has = $db->executeS('SHOW COLUMNS FROM `' . $resTable . '` LIKE "' . pSQL($col) . '"', true, false);
+            if (!is_array($has) || empty($has)) {
+                $db->execute('ALTER TABLE `' . $resTable . '` ADD `' . $col . '` ' . $def);
+            }
         }
 
-        $hasLast = $db->executeS('SHOW COLUMNS FROM `' . $table . '` LIKE "last_reminder_at"', true, false);
-        if (!is_array($hasLast) || empty($hasLast)) {
-            $db->execute('ALTER TABLE `' . $table . '` ADD `last_reminder_at` DATETIME NULL DEFAULT NULL AFTER `reminder_count`');
+        $lodgCols = array(
+            'deposit_amount' => 'DECIMAL(10,2) NOT NULL DEFAULT 0.00 AFTER `tourist_tax`',
+            'deposit_mode' => 'VARCHAR(32) NOT NULL DEFAULT "none" AFTER `deposit_amount`',
+            'deposit_external_url' => 'VARCHAR(255) NOT NULL DEFAULT "" AFTER `deposit_mode`',
+            'deposit_instructions' => 'TEXT NULL AFTER `deposit_external_url`',
+        );
+        foreach ($lodgCols as $col => $def) {
+            $has = $db->executeS('SHOW COLUMNS FROM `' . $lodgTable . '` LIKE "' . pSQL($col) . '"', true, false);
+            if (!is_array($has) || empty($has)) {
+                $db->execute('ALTER TABLE `' . $lodgTable . '` ADD `' . $col . '` ' . $def);
+            }
         }
 
         if (Configuration::get('HDGITE_PENDING_TIMEOUT_HOURS') === false) {
@@ -428,6 +464,9 @@ class HdGiteManager extends Module
         }
         if (Configuration::get('HDGITE_PENDING_AUTO_CANCEL_ORDER') === false) {
             Configuration::updateValue('HDGITE_PENDING_AUTO_CANCEL_ORDER', '1');
+        }
+        if (Configuration::get('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS') === false) {
+            Configuration::updateValue('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS', '0');
         }
     }
 
@@ -527,10 +566,19 @@ class HdGiteManager extends Module
         $ajaxUrl = $this->context->link->getModuleLink($this->name, 'ajax', array(), true);
         $bookingPageUrl = $this->context->link->getModuleLink($this->name, 'booking', array(), true);
 
+        $depMode = isset($current['deposit_mode']) ? (string) $current['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
+        $depAmount = ($depMode !== HdGiteService::DEPOSIT_MODE_NONE && isset($current['deposit_amount']))
+            ? round(max(0.0, (float) $current['deposit_amount']), 2)
+            : 0.0;
+
         $this->context->smarty->assign(array(
             'hdg_global' => $global,
             'hdg_lodgings' => $lodgings,
             'hdg_current' => $current,
+            'hdg_deposit_amount' => $depAmount,
+            'hdg_deposit_mode' => $depMode,
+            'hdg_deposit_mode_label' => HdGiteService::getDepositModeLabel($depMode, true),
+            'hdg_deposit_instructions' => isset($current['deposit_instructions']) ? (string) $current['deposit_instructions'] : '',
             'hdg_amenities' => $amenities,
             'hdg_paragraphs' => $paragraphs,
             'hdg_extras' => $extrasFormatted,
@@ -602,10 +650,12 @@ class HdGiteManager extends Module
             return '';
         }
 
+        $depMode = isset($res['deposit_mode']) ? (string) $res['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
         $this->context->smarty->assign(array(
             'hdg_res' => $res,
             'hdg_checkin_fr' => HdGiteService::formatDateFr((string) $res['check_in']),
             'hdg_checkout_fr' => HdGiteService::formatDateFr((string) $res['check_out']),
+            'hdg_deposit_mode_label' => HdGiteService::getDepositModeLabel($depMode, true),
             'hdg_global' => HdGiteService::getGlobalConfig(),
         ));
 
@@ -717,6 +767,8 @@ class HdGiteManager extends Module
         }
 
         self::$adminOrderRendered = true;
+        $depMode = isset($res['deposit_mode']) ? (string) $res['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
+        $depStatus = isset($res['deposit_status']) ? (string) $res['deposit_status'] : HdGiteService::DEPOSIT_STATUS_NONE;
         $this->context->smarty->assign(array(
             'hdg_res' => $res,
             'hdg_checkin_fr' => HdGiteService::formatDateFr((string) $res['check_in']),
@@ -724,6 +776,8 @@ class HdGiteManager extends Module
             'hdg_status_label' => HdGiteService::getStatusLabel((string) $res['status']),
             'hdg_expires_fr' => !empty($res['hold_expires_at']) ? HdGiteService::formatDateTimeFr((string) $res['hold_expires_at']) : '',
             'hdg_last_reminder_fr' => !empty($res['last_reminder_at']) ? HdGiteService::formatDateTimeFr((string) $res['last_reminder_at']) : '',
+            'hdg_deposit_mode_label' => HdGiteService::getDepositModeLabel($depMode, true),
+            'hdg_deposit_status_label' => HdGiteService::getDepositStatusLabel($depStatus),
         ));
 
         return $this->display(__FILE__, 'views/templates/hook/admin_order.tpl');
@@ -797,6 +851,14 @@ class HdGiteManager extends Module
             $lodgingMap[(int) $l['id_lodging']] = (string) $l['name'];
         }
 
+        foreach ($lodgings as &$l) {
+            $dm = isset($l['deposit_mode']) ? (string) $l['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
+            $l['deposit_amount'] = isset($l['deposit_amount']) ? (float) $l['deposit_amount'] : 0.0;
+            $l['deposit_mode'] = $dm;
+            $l['deposit_mode_label'] = HdGiteService::getDepositModeLabel($dm, true);
+        }
+        unset($l);
+
         foreach ($reservations as &$r) {
             $r['check_in_fr'] = HdGiteService::formatDateFr((string) $r['check_in']);
             $r['check_out_fr'] = HdGiteService::formatDateFr((string) $r['check_out']);
@@ -804,6 +866,14 @@ class HdGiteManager extends Module
             $r['hold_expires_fr'] = !empty($r['hold_expires_at']) ? HdGiteService::formatDateTimeFr((string) $r['hold_expires_at']) : '';
             $r['last_reminder_fr'] = !empty($r['last_reminder_at']) ? HdGiteService::formatDateTimeFr((string) $r['last_reminder_at']) : '';
             $r['reminder_count'] = isset($r['reminder_count']) ? (int) $r['reminder_count'] : 0;
+            $r['deposit_amount'] = isset($r['deposit_amount']) ? (float) $r['deposit_amount'] : 0.0;
+            $r['deposit_mode'] = isset($r['deposit_mode']) ? (string) $r['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
+            $r['deposit_status'] = isset($r['deposit_status']) ? (string) $r['deposit_status'] : HdGiteService::DEPOSIT_STATUS_NONE;
+            $r['deposit_mode_label'] = HdGiteService::getDepositModeLabel($r['deposit_mode'], true);
+            $r['deposit_status_label'] = HdGiteService::getDepositStatusLabel($r['deposit_status']);
+            $r['deposit_retained_amount'] = isset($r['deposit_retained_amount']) ? (float) $r['deposit_retained_amount'] : 0.0;
+            $r['deposit_requested_fr'] = !empty($r['deposit_requested_at']) ? HdGiteService::formatDateTimeFr((string) $r['deposit_requested_at']) : '';
+            $r['deposit_updated_fr'] = !empty($r['deposit_updated_at']) ? HdGiteService::formatDateTimeFr((string) $r['deposit_updated_at']) : '';
         }
         unset($r);
 
@@ -868,6 +938,7 @@ class HdGiteManager extends Module
             Configuration::updateValue('HDGITE_HOLD_MINUTES', (string) max(5, (int) Tools::getValue('hold_minutes')));
             Configuration::updateValue('HDGITE_PENDING_TIMEOUT_HOURS', (string) max(0, min(720, (int) Tools::getValue('pending_timeout_hours'))));
             Configuration::updateValue('HDGITE_PENDING_AUTO_CANCEL_ORDER', (int) Tools::getValue('pending_auto_cancel_order') ? '1' : '0');
+            Configuration::updateValue('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS', (string) max(0, min(60, (int) Tools::getValue('deposit_auto_request_days'))));
             Configuration::updateValue('HDGITE_CONTACT_EMAIL', trim((string) Tools::getValue('contact_email')));
             Configuration::updateValue('HDGITE_CONTACT_PHONE', trim((string) Tools::getValue('contact_phone')));
             $messages[] = 'Réglages généraux enregistrés.';
@@ -884,6 +955,21 @@ class HdGiteManager extends Module
             }
 
             $basePrice = max(1.0, (float) str_replace(',', '.', (string) Tools::getValue('base_price')));
+            $depMode = (string) Tools::getValue('deposit_mode');
+            if (!in_array($depMode, array(
+                HdGiteService::DEPOSIT_MODE_NONE,
+                HdGiteService::DEPOSIT_MODE_ONSITE,
+                HdGiteService::DEPOSIT_MODE_TRANSFER,
+                HdGiteService::DEPOSIT_MODE_EXTERNAL,
+            ), true)) {
+                $depMode = HdGiteService::DEPOSIT_MODE_NONE;
+            }
+            $depAmount = round(max(0.0, (float) str_replace(',', '.', (string) Tools::getValue('deposit_amount'))), 2);
+            if ($depAmount <= 0 || $depMode === HdGiteService::DEPOSIT_MODE_NONE) {
+                $depAmount = 0.0;
+                $depMode = HdGiteService::DEPOSIT_MODE_NONE;
+            }
+
             $data = array(
                 'name' => pSQL($name),
                 'subtitle' => pSQL(trim((string) Tools::getValue('subtitle'))),
@@ -900,6 +986,10 @@ class HdGiteManager extends Module
                 'max_guests' => max(1, (int) Tools::getValue('max_guests')),
                 'cleaning_fee' => round(max(0.0, (float) str_replace(',', '.', (string) Tools::getValue('cleaning_fee'))), 2),
                 'tourist_tax' => round(max(0.0, (float) str_replace(',', '.', (string) Tools::getValue('tourist_tax'))), 2),
+                'deposit_amount' => $depAmount,
+                'deposit_mode' => pSQL($depMode),
+                'deposit_external_url' => pSQL(trim((string) Tools::getValue('deposit_external_url'))),
+                'deposit_instructions' => pSQL(trim((string) Tools::getValue('deposit_instructions'))),
                 'checkin_time' => pSQL(trim((string) Tools::getValue('checkin_time')) ?: '16h00'),
                 'checkout_time' => pSQL(trim((string) Tools::getValue('checkout_time')) ?: '10h00'),
                 'active' => (int) Tools::getValue('active') ? 1 : 0,
@@ -1056,6 +1146,10 @@ class HdGiteManager extends Module
             $touristTax = 0.0;
             $totalPrice = 0.0;
 
+            $depAmount = 0.0;
+            $depMode = HdGiteService::DEPOSIT_MODE_NONE;
+            $depStatus = HdGiteService::DEPOSIT_STATUS_NONE;
+
             if ($status === HdGiteService::STATUS_CONFIRMED || $status === HdGiteService::STATUS_PENDING) {
                 $quote = HdGiteService::calculateQuote($lodgingId, $checkIn, $checkOut, $adults, $children, array());
                 if (!empty($quote['ok'])) {
@@ -1063,6 +1157,11 @@ class HdGiteManager extends Module
                     $cleaningFee = (float) $quote['cleaning_fee'];
                     $touristTax = (float) $quote['tourist_tax'];
                     $totalPrice = (float) $quote['total_price'];
+                    $depAmount = isset($quote['deposit_amount']) ? (float) $quote['deposit_amount'] : 0.0;
+                    $depMode = isset($quote['deposit_mode']) ? (string) $quote['deposit_mode'] : HdGiteService::DEPOSIT_MODE_NONE;
+                    if ($depAmount > 0 && $depMode !== HdGiteService::DEPOSIT_MODE_NONE) {
+                        $depStatus = HdGiteService::DEPOSIT_STATUS_PENDING;
+                    }
                 }
             }
 
@@ -1092,6 +1191,9 @@ class HdGiteManager extends Module
                 'extras_total' => 0.00,
                 'extras_json' => '[]',
                 'total_price' => $totalPrice,
+                'deposit_amount' => $depAmount,
+                'deposit_mode' => pSQL($depMode),
+                'deposit_status' => pSQL($depStatus),
                 'status' => pSQL($status),
                 'hold_expires_at' => $holdExpiresAt !== null ? pSQL($holdExpiresAt) : null,
                 'reminder_count' => 0,
@@ -1131,6 +1233,57 @@ class HdGiteManager extends Module
             $id = (int) Tools::getValue('id_reservation');
             HdGiteService::confirmReservationById($id);
             $messages[] = 'Réservation #' . $id . ' passée au statut Confirmée.';
+            return;
+        }
+
+        if ($action === 'send_deposit_request') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            $res = HdGiteService::sendDepositRequest($id);
+            if (!empty($res['ok'])) {
+                $messages[] = 'Demande de caution envoyée par e-mail à ' . $res['email'] . ' (réservation #' . $id . ').';
+            } else {
+                $errors[] = isset($res['error']) ? $res['error'] : 'Impossible d’envoyer la demande de caution.';
+            }
+            return;
+        }
+
+        if ($action === 'mark_deposit_received') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            $ref = trim((string) Tools::getValue('deposit_reference'));
+            HdGiteService::markDepositReceived($id, $ref);
+            $messages[] = 'Caution enregistrée comme reçue / active sur la réservation #' . $id . ($ref !== '' ? (' (réf. ' . $ref . ')') : '') . '.';
+            return;
+        }
+
+        if ($action === 'mark_deposit_returned') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            $r = HdGiteService::markDepositReturned($id, true);
+            if (!empty($r['ok'])) {
+                $messages[] = 'Caution marquée comme restituée / libérée sur la réservation #' . $id . (!empty($r['mail_sent']) ? ' (e-mail de confirmation envoyé au voyageur).' : '.');
+            } else {
+                $errors[] = isset($r['error']) ? $r['error'] : 'Impossible de mettre à jour la caution.';
+            }
+            return;
+        }
+
+        if ($action === 'mark_deposit_retained') {
+            $activeTab = 'calendar';
+            $id = (int) Tools::getValue('id_reservation');
+            $amt = (float) str_replace(',', '.', (string) Tools::getValue('deposit_retained_amount'));
+            $reason = trim((string) Tools::getValue('deposit_notes'));
+            if ($amt <= 0) {
+                $errors[] = 'Le montant retenu doit être supérieur à 0 €.';
+                return;
+            }
+            $r = HdGiteService::markDepositRetained($id, $amt, $reason);
+            if (!empty($r['ok'])) {
+                $messages[] = 'Retenue sur caution enregistrée (' . number_format((float) $r['retained_amount'], 2, ',', ' ') . ' €) sur la réservation #' . $id . '.';
+            } else {
+                $errors[] = isset($r['error']) ? $r['error'] : 'Impossible d’enregistrer la retenue.';
+            }
             return;
         }
 

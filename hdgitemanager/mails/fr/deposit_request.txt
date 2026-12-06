@@ -1,0 +1,20 @@
+Bonjour {guest_name},
+
+Votre séjour à {lodging_name} approche !
+Comme indiqué lors de votre réservation, un dépôt de garantie est demandé pour ce séjour :
+
+- Hébergement : {lodging_name}
+- Séjour : du {check_in} au {check_out} ({nights} nuit(s))
+- Montant de la caution : {deposit_amount}
+- Mode de dépôt : {deposit_mode_label}
+- Référence : {order_ref}
+{deposit_instructions_txt}
+{deposit_link_txt}
+
+Cette caution est intégralement restituée ou libérée après votre départ, sous réserve de l'état des lieux de sortie.
+
+Pour toute question, contactez-nous à {contact_email}{contact_phone_txt}.
+
+À très bientôt,
+{shop_name}
+{shop_url}

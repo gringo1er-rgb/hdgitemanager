@@ -43,7 +43,17 @@
             {/foreach}
           </ul>
         {/if}
-        <p class="mb-0"><strong>Total séjour :</strong> {$hdg_res.total_price|number_format:2:',':' '} €</p>
+        <p class="mb-1"><strong>Total séjour :</strong> {$hdg_res.total_price|number_format:2:',':' '} €</p>
+        {if isset($hdg_res.deposit_amount) && $hdg_res.deposit_amount > 0}
+          <p class="mb-0" style="padding-top:6px;border-top:1px dashed #dde3de;">
+            <strong>Caution (hors commande) :</strong> {$hdg_res.deposit_amount|number_format:2:',':' '} €
+            <span class="badge badge-info label label-info">{$hdg_deposit_status_label|escape:'html':'UTF-8'}</span>
+            <br><small class="text-muted">{$hdg_deposit_mode_label|escape:'html':'UTF-8'}{if !empty($hdg_res.deposit_reference)} · Réf. {$hdg_res.deposit_reference|escape:'html':'UTF-8'}{/if}</small>
+            {if $hdg_res.deposit_status == 'retained' && $hdg_res.deposit_retained_amount > 0}
+              <br><small class="text-danger"><strong>Retenue : {$hdg_res.deposit_retained_amount|number_format:2:',':' '} €</strong>{if !empty($hdg_res.deposit_notes)} — {$hdg_res.deposit_notes|escape:'html':'UTF-8'}{/if}</small>
+            {/if}
+          </p>
+        {/if}
       </div>
     </div>
   </div>

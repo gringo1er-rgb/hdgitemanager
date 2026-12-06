@@ -202,6 +202,12 @@
               <span>Total du séjour</span>
               <strong id="hdg-q-total-val">0,00 €</strong>
             </div>
+            {if $hdg_deposit_amount > 0}
+              <div class="hdg-deposit-note">
+                <strong>Caution (non débitée aujourd’hui) : {$hdg_deposit_amount|number_format:2:',':' '} €</strong>
+                <small>{$hdg_deposit_mode_label|escape:'html':'UTF-8'}</small>
+              </div>
+            {/if}
           </div>
 
           <button type="button" id="hdg-book-btn" class="hdg-btn hdg-btn--primary hdg-btn--full" disabled>
@@ -258,6 +264,16 @@
               <li>
                 <span>Taxe de séjour</span>
                 <strong>{$hdg_current.tourist_tax|number_format:2:',':' '} € / adulte / nuit</strong>
+              </li>
+            {/if}
+            {if $hdg_deposit_amount > 0}
+              <li>
+                <span>Caution (dépôt de garantie)</span>
+                <strong>{$hdg_deposit_amount|number_format:2:',':' '} €</strong>
+              </li>
+              <li>
+                <span>Modalités caution</span>
+                <strong>{$hdg_deposit_mode_label|escape:'html':'UTF-8'}</strong>
               </li>
             {/if}
             <li>

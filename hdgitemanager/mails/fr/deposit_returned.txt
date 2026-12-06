@@ -1,0 +1,12 @@
+Bonjour {guest_name},
+
+Nous vous remercions pour votre séjour à {lodging_name} (du {check_in} au {check_out}).
+
+Nous vous confirmons que votre dépôt de garantie de {deposit_amount} ({deposit_mode_label}{deposit_ref_label}) a été intégralement restitué / libéré.
+
+Nous espérons vous revoir très bientôt !
+Contact : {contact_email}{contact_phone_txt}
+
+Bien cordialement,
+{shop_name}
+{shop_url}

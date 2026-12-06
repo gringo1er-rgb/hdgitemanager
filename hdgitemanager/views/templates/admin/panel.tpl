@@ -186,7 +186,7 @@
         <div class="table-responsive">
           <table class="table table-striped">
             <thead>
-              <tr><th>#</th><th>Gîte</th><th>Statut</th><th>Dates</th><th>Nuits</th><th>Voyageur / Motif</th><th>Personnes</th><th>Total</th><th>Commande</th><th>Actions</th></tr>
+              <tr><th>#</th><th>Gîte</th><th>Statut</th><th>Dates</th><th>Nuits</th><th>Voyageur / Motif</th><th>Pers.</th><th>Total</th><th>Caution</th><th>Cmd</th><th>Actions</th></tr>
             </thead>
             <tbody>
               {foreach from=$hdg_reservations item=r}
@@ -219,6 +219,56 @@
                   <td>{$r.guest_name|escape:'html':'UTF-8'}{if $r.guest_email}<br><small class="text-muted">{$r.guest_email|escape:'html':'UTF-8'}</small>{/if}{if $r.notes}<br><small class="text-muted">{$r.notes|escape:'html':'UTF-8'}</small>{/if}</td>
                   <td>{$r.adults|intval} ad.{if $r.children > 0}, {$r.children|intval} enf.{/if}</td>
                   <td>{if $r.total_price > 0}<strong>{$r.total_price|number_format:2:',':' '} €</strong>{else}—{/if}</td>
+                  <td>
+                    {if $r.deposit_amount > 0 && $r.deposit_status != 'none'}
+                      <strong>{$r.deposit_amount|number_format:2:',':' '} €</strong>
+                      <span class="label badge hdg-dep-{$r.deposit_status|escape:'html':'UTF-8'}">{$r.deposit_status_label|escape:'html':'UTF-8'}</span>
+                      {if !empty($r.deposit_reference)}
+                        <br><small class="text-muted">Réf. {$r.deposit_reference|escape:'html':'UTF-8'}</small>
+                      {/if}
+                      {if $r.deposit_status == 'pending' && $r.deposit_requested_fr}
+                        <br><small class="text-info">Demandée le {$r.deposit_requested_fr|escape:'html':'UTF-8'}</small>
+                      {/if}
+                      {if $r.deposit_status == 'returned' && $r.deposit_updated_fr}
+                        <br><small class="text-muted">Le {$r.deposit_updated_fr|escape:'html':'UTF-8'}</small>
+                      {/if}
+                      {if $r.deposit_status == 'retained'}
+                        <br><small class="text-danger"><strong>Retenu : {$r.deposit_retained_amount|number_format:2:',':' '} €</strong>{if !empty($r.deposit_notes)} — {$r.deposit_notes|escape:'html':'UTF-8'}{/if}</small>
+                      {/if}
+                      {if $r.status != 'cancelled' && $r.status != 'blocked'}
+                        <div class="hdg-dep-actions">
+                          {if $r.deposit_status == 'pending'}
+                            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;">
+                              <input type="hidden" name="hdg_action" value="send_deposit_request">
+                              <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                              <button type="submit" class="btn btn-default btn-xs" onclick="return confirm('Envoyer la demande de caution par e-mail au voyageur ?')">Demander</button>
+                            </form>
+                            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;" onsubmit="return hdgPromptDepositReceived(this);">
+                              <input type="hidden" name="hdg_action" value="mark_deposit_received">
+                              <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                              <input type="hidden" name="deposit_reference" value="">
+                              <button type="submit" class="btn btn-primary btn-xs">Reçue</button>
+                            </form>
+                          {elseif $r.deposit_status == 'received'}
+                            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;">
+                              <input type="hidden" name="hdg_action" value="mark_deposit_returned">
+                              <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                              <button type="submit" class="btn btn-success btn-xs" onclick="return confirm('Confirmer la restitution intégrale de la caution (un e-mail de confirmation sera envoyé au voyageur) ?')">Restituer</button>
+                            </form>
+                            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=calendar&hdg_month={$hdg_month_param|escape:'url'}&hdg_lodging={$hdg_filter_lodging|intval}" style="display:inline;" onsubmit="return hdgPromptDepositRetained(this, {$r.deposit_amount|floatval});">
+                              <input type="hidden" name="hdg_action" value="mark_deposit_retained">
+                              <input type="hidden" name="id_reservation" value="{$r.id_reservation|intval}">
+                              <input type="hidden" name="deposit_retained_amount" value="">
+                              <input type="hidden" name="deposit_notes" value="">
+                              <button type="submit" class="btn btn-danger btn-xs">Retenir</button>
+                            </form>
+                          {/if}
+                        </div>
+                      {/if}
+                    {else}
+                      <span class="text-muted">—</span>
+                    {/if}
+                  </td>
                   <td>{if $r.id_order}#{$r.id_order|intval}{else}Manuel{/if}</td>
                   <td class="hdg-actions-cell">
                     {if $r.status == 'pending'}
@@ -251,6 +301,30 @@
             </tbody>
           </table>
         </div>
+        {literal}
+        <script>
+          function hdgPromptDepositReceived(form) {
+            var ref = window.prompt('Référence du dépôt de caution (facultatif — ex. Chèque n°4821, Virement, Réf. Swikly) :', '');
+            if (ref === null) { return false; }
+            form.querySelector('input[name="deposit_reference"]').value = ref.trim();
+            return true;
+          }
+          function hdgPromptDepositRetained(form, maxAmt) {
+            var amtStr = window.prompt('Montant à retenir sur la caution (max ' + maxAmt.toFixed(2) + ' €) :', maxAmt.toFixed(2));
+            if (amtStr === null) { return false; }
+            var val = parseFloat(amtStr.replace(',', '.'));
+            if (isNaN(val) || val <= 0) {
+              alert('Montant invalide.');
+              return false;
+            }
+            var reason = window.prompt('Motif de la retenue (ex. Casse, ménage non fait) :', '');
+            if (reason === null) { return false; }
+            form.querySelector('input[name="deposit_retained_amount"]').value = val.toFixed(2);
+            form.querySelector('input[name="deposit_notes"]').value = reason.trim();
+            return true;
+          }
+        </script>
+        {/literal}
       {/if}
     </div>
   {/if}
@@ -261,7 +335,7 @@
       <h3>Gîtes enregistrés</h3>
       <table class="table table-striped">
         <thead>
-          <tr><th>#</th><th>Nom</th><th>Localisation</th><th>Tarif / nuit</th><th>Ménage</th><th>Taxe séjour</th><th>Capacité</th><th>Statut</th><th>Actions</th></tr>
+          <tr><th>#</th><th>Nom</th><th>Localisation</th><th>Tarif / nuit</th><th>Ménage</th><th>Taxe séjour</th><th>Caution</th><th>Capacité</th><th>Statut</th><th>Actions</th></tr>
         </thead>
         <tbody>
           {foreach from=$hdg_lodgings item=l}
@@ -272,6 +346,7 @@
               <td>{$l.base_price|number_format:2:',':' '} €{if $l.weekend_price > 0} <small>(WE {$l.weekend_price|number_format:0:',':' '} €)</small>{/if}</td>
               <td>{$l.cleaning_fee|number_format:2:',':' '} €</td>
               <td>{$l.tourist_tax|number_format:2:',':' '} €</td>
+              <td>{if $l.deposit_amount > 0 && $l.deposit_mode != 'none'}<strong>{$l.deposit_amount|number_format:0:',':' '} €</strong><br><small class="text-muted">{$l.deposit_mode_label|escape:'html':'UTF-8'}</small>{else}<span class="text-muted">Aucune</span>{/if}</td>
               <td>{$l.max_guests|intval} pers.</td>
               <td>{if $l.active}<span class="label label-success badge badge-success">Actif</span>{else}<span class="label label-default badge badge-secondary">Inactif</span>{/if}</td>
               <td>
@@ -371,6 +446,35 @@
               <div class="col-xs-6"><input type="text" name="checkin_time" class="form-control" value="{if $hdg_editing_lodging}{$hdg_editing_lodging.checkin_time|escape:'html':'UTF-8'}{else}16h00{/if}"></div>
               <div class="col-xs-6"><input type="text" name="checkout_time" class="form-control" value="{if $hdg_editing_lodging}{$hdg_editing_lodging.checkout_time|escape:'html':'UTF-8'}{else}10h00{/if}"></div>
             </div>
+          </div>
+        </div>
+
+        <div class="hdg-dep-box">
+          <h4>Caution / Dépôt de garantie (hors facture séjour — TVA 0 %)</h4>
+          <div class="row">
+            <div class="col-md-3 form-group">
+              <label>Montant de la caution (€)</label>
+              <input type="number" step="1" min="0" name="deposit_amount" class="form-control" value="{if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_amount)}{$hdg_editing_lodging.deposit_amount|floatval}{else}0{/if}">
+              <small class="text-muted">0 = aucune caution demandée.</small>
+            </div>
+            <div class="col-md-4 form-group">
+              <label>Mode de dépôt de caution</label>
+              <select name="deposit_mode" class="form-control">
+                <option value="none" {if !$hdg_editing_lodging || empty($hdg_editing_lodging.deposit_mode) || $hdg_editing_lodging.deposit_mode == 'none'}selected{/if}>Aucune caution</option>
+                <option value="onsite_check" {if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_mode) && $hdg_editing_lodging.deposit_mode == 'onsite_check'}selected{/if}>Chèque non encaissé / espèces à l’arrivée</option>
+                <option value="bank_transfer" {if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_mode) && $hdg_editing_lodging.deposit_mode == 'bank_transfer'}selected{/if}>Virement bancaire avant l’arrivée</option>
+                <option value="external_link" {if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_mode) && $hdg_editing_lodging.deposit_mode == 'external_link'}selected{/if}>Empreinte CB sans débit (lien Swikly, Stripe…)</option>
+              </select>
+            </div>
+            <div class="col-md-5 form-group">
+              <label>Lien sécurisé de caution (si empreinte CB externe)</label>
+              <input type="url" name="deposit_external_url" class="form-control" value="{if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_external_url)}{$hdg_editing_lodging.deposit_external_url|escape:'html':'UTF-8'}{/if}" placeholder="https://app.swikly.com/...">
+              <small class="text-muted">Inséré en bouton dans l’e-mail de demande de caution.</small>
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label>Modalités de caution affichées au voyageur (checkout &amp; e-mail)</label>
+            <textarea name="deposit_instructions" class="form-control" rows="2" placeholder="Ex. Chèque non encaissé à l’ordre de …, restitué sous 7 jours après état des lieux de sortie.">{if $hdg_editing_lodging && isset($hdg_editing_lodging.deposit_instructions)}{$hdg_editing_lodging.deposit_instructions|escape:'html':'UTF-8'}{/if}</textarea>
           </div>
         </div>
 
@@ -592,25 +696,30 @@
       </div>
 
       <div class="panel hdg-card">
-        <h3>Réservations en attente de paiement (virement, chèque…)</h3>
+        <h3>Paiements en attente &amp; demandes automatiques de caution</h3>
         <div class="row">
-          <div class="col-md-4 form-group">
-            <label>Tempo avant libération automatique (en heures)</label>
+          <div class="col-md-3 form-group">
+            <label>Tempo libération auto (heures)</label>
             <input type="number" min="0" max="720" name="pending_timeout_hours" class="form-control" value="{$hdg_global.pending_timeout_hours|intval}">
-            <small class="text-muted">Ex. 72 = 3 jours, 48 = 2 jours. Mettre <strong>0</strong> pour désactiver la libération automatique.</small>
+            <small class="text-muted">Ex. 72 = 3 jours. <strong>0</strong> = désactivé.</small>
           </div>
-          <div class="col-md-4 form-group">
-            <label>Annuler la commande PrestaShop à l’expiration</label>
+          <div class="col-md-3 form-group">
+            <label>Annuler la commande à l’expiration</label>
             <select name="pending_auto_cancel_order" class="form-control">
-              <option value="1" {if $hdg_global.pending_auto_cancel_order}selected{/if}>Oui — passer aussi la commande en Annulée</option>
-              <option value="0" {if !$hdg_global.pending_auto_cancel_order}selected{/if}>Non — libérer uniquement les dates du calendrier</option>
+              <option value="1" {if $hdg_global.pending_auto_cancel_order}selected{/if}>Oui (Annulée)</option>
+              <option value="0" {if !$hdg_global.pending_auto_cancel_order}selected{/if}>Non (dates seules)</option>
             </select>
-            <small class="text-muted">Garantit la cohérence entre le calendrier et les commandes non réglées.</small>
+            <small class="text-muted">Cohérence calendrier / commandes.</small>
           </div>
-          <div class="col-md-4 form-group">
-            <label>URL CRON optionnelle (libération automatique)</label>
+          <div class="col-md-3 form-group">
+            <label>Demande auto de caution (J-X jours)</label>
+            <input type="number" min="0" max="60" name="deposit_auto_request_days" class="form-control" value="{$hdg_global.deposit_auto_request_days|intval}">
+            <small class="text-muted">Ex. 7 = envoi auto à J-7 par CRON. <strong>0</strong> = manuel uniquement.</small>
+          </div>
+          <div class="col-md-3 form-group">
+            <label>URL CRON optionnelle</label>
             <input type="text" class="form-control" readonly value="{$hdg_cron_url|escape:'html':'UTF-8'}" onclick="this.select()">
-            <small class="text-muted">La purge s’exécute automatiquement à chaque visite, mais un CRON horaire assure la libération même sans trafic.</small>
+            <small class="text-muted">Purge les options expirées et envoie les demandes de caution dues.</small>
           </div>
         </div>
         <button type="submit" class="btn btn-primary">Enregistrer les réglages généraux</button>
@@ -648,6 +757,9 @@
 
           <h4>6. Blocage manuel &amp; export iCal (.ics)</h4>
           <p>Bloquez des dates (entretien, famille) ou saisissez une réservation téléphonique depuis l’onglet <em>Calendrier</em>. Copiez les URLs privées <code>.ics</code> dans Google Calendar, Apple Calendar ou Outlook pour suivre votre planning en temps réel.</p>
+
+          <h4>7. Gestion des cautions / dépôts de garantie</h4>
+          <p>Configurez par gîte le montant et le mode de caution (chèque non encaissé / espèces à l’arrivée, virement avant arrivée, ou empreinte CB sans débit via lien externe Swikly / Stripe). La caution reste séparée du total de la commande PrestaShop (TVA 0 %, aucun frais bancaire perdu) et dispose d’un suivi complet sur chaque réservation : <em>Demander par mail</em> (manuel ou auto J-X par CRON), <em>Marquer reçue</em> avec référence, <em>Restituer</em> (avec e-mail de confirmation) ou <em>Retenir</em> (montant + motif).</p>
         </div>
       </div>
     </div>

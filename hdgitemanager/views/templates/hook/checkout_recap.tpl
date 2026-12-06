@@ -22,5 +22,16 @@
       <span>Total du séjour</span>
       <strong>{$hdg_res.total_price|number_format:2:',':' '} €</strong>
     </div>
+    {if isset($hdg_res.deposit_amount) && $hdg_res.deposit_amount > 0}
+      <div class="hdg-checkout-recap__deposit">
+        <div>
+          <strong>Caution (non débitée dans cette commande) : {$hdg_res.deposit_amount|number_format:2:',':' '} €</strong>
+          — {$hdg_deposit_mode_label|escape:'html':'UTF-8'}
+          {if !empty($hdg_res.deposit_instructions)}
+            <br><small>{$hdg_res.deposit_instructions|escape:'html':'UTF-8'}</small>
+          {/if}
+        </div>
+      </div>
+    {/if}
   </div>
 </div>

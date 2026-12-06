@@ -1,0 +1,9 @@
+Hello {guest_name},
+
+Thank you for staying at {lodging_name} ({check_in} to {check_out}).
+
+We confirm that your security deposit of {deposit_amount} ({deposit_mode_label}{deposit_ref_label}) has been fully released / returned.
+
+Best regards,
+{shop_name}
+{shop_url}

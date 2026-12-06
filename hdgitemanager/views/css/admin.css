@@ -54,8 +54,15 @@
   border: 1px solid #e6be4c;
   font-weight: 600;
 }
+.hdg-dep-pending { background-color: #fff3cd !important; color: #7a5200 !important; border: 1px solid #e6be4c; }
+.hdg-dep-received { background-color: #d9edf7 !important; color: #195676 !important; border: 1px solid #8ec5e0; }
+.hdg-dep-returned { background-color: #dff0d8 !important; color: #266027 !important; border: 1px solid #9bd09c; }
+.hdg-dep-retained { background-color: #f2dede !important; color: #8c2624 !important; border: 1px solid #dda1a0; }
 .hdg-actions-cell { white-space: nowrap; }
 .hdg-actions-cell form { margin-right: 3px; margin-bottom: 3px; }
+.hdg-dep-actions { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 3px; }
+.hdg-dep-box { background: #fbfaf7; border: 1px solid #e4dfd4; border-radius: 8px; padding: 14px 16px; margin: 12px 0 16px; }
+.hdg-dep-box h4 { margin: 0 0 10px; font-size: 14px; font-weight: 700; color: #223b2e; }
 
 .hdg-guide h4 { color: #2f5241; font-weight: 700; margin-top: 14px; }
 .hdg-guide p, .hdg-guide li { font-size: 13.5px; line-height: 1.6; color: #39453e; }

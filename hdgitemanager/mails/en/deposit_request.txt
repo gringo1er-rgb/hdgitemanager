@@ -1,0 +1,18 @@
+Hello {guest_name},
+
+Your stay at {lodging_name} is approaching!
+A refundable security deposit is required for this stay:
+
+- Lodging: {lodging_name}
+- Stay: {check_in} to {check_out} ({nights} night(s))
+- Security deposit: {deposit_amount}
+- Method: {deposit_mode_label}
+- Reference: {order_ref}
+{deposit_instructions_txt}
+{deposit_link_txt}
+
+Contact: {contact_email}{contact_phone_txt}
+
+Best regards,
+{shop_name}
+{shop_url}

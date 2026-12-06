@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Caution restituée — {lodging_name}</title>
+</head>
+<body style="margin:0;padding:0;background:#f4f6f4;font-family:Arial,Helvetica,sans-serif;color:#26302a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f6f4;padding:24px 12px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#ffffff;border-radius:12px;overflow:hidden;border:1px solid #dfe5e0;">
+          <tr>
+            <td style="background:{accent_color};padding:24px 28px;color:#ffffff;">
+              <div style="font-size:12px;letter-spacing:1.5px;text-transform:uppercase;opacity:0.85;">{shop_name}</div>
+              <h1 style="margin:6px 0 0;font-size:21px;line-height:1.3;font-weight:700;">Votre dépôt de garantie a été libéré / restitué</h1>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:26px 28px;font-size:14px;line-height:1.6;">
+              <p style="margin:0 0 14px;">Bonjour {guest_name},</p>
+              <p style="margin:0 0 16px;">Nous vous remercions pour votre séjour à <strong>{lodging_name}</strong> (du {check_in} au {check_out}).</p>
+
+              <div style="background:#eaf6ee;border:1px solid #b5dec2;border-radius:8px;padding:16px 18px;margin:0 0 18px;color:#1d522f;">
+                <strong>Confirmation :</strong> votre dépôt de garantie de <strong>{deposit_amount}</strong> ({deposit_mode_label}{deposit_ref_label}) a été <strong>intégralement restitué / libéré</strong>.
+              </div>
+
+              <p style="margin:0 0 20px;">Nous espérons vous revoir très bientôt. Pour toute question, contactez-nous à <a href="mailto:{contact_email}" style="color:{accent_color};font-weight:600;">{contact_email}</a>{contact_phone_html}.</p>
+
+              <p style="margin:0;">Bien cordialement,<br><strong>{shop_name}</strong></p>
+            </td>
+          </tr>
+          <tr>
+            <td style="background:#f7f9f7;padding:14px 28px;font-size:12px;color:#66746b;border-top:1px solid #e6ebe7;">
+              <a href="{shop_url}" style="color:{accent_color};text-decoration:none;">{shop_name}</a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
