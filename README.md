@@ -10,13 +10,23 @@ Module PrestaShop (**1.7.0 à 9.x.x**, zéro override) par **Hervé D**.
 - Protection anti-double réservation par verrou SQL transactionnel.
 - Paiements différés (virement, chèque) : statut **En attente de confirmation**, tempo de libération automatique paramétrable et relance par e-mail en 1 clic.
 - Gestion complète des **cautions / dépôts de garantie** (TVA 0 %, hors facture séjour) : chèque/espèces à l'arrivée, virement avant séjour ou empreinte CB sans débit via lien externe (Swikly, Stripe…), suivi des statuts et e-mails dédiés.
+- **API REST mobile & appairage par QR code** (nouvel onglet *Application mobile (QR)*) pour piloter vos gîtes depuis l’[application Android HD Gîte Manager](https://github.com/gringo1er-rgb/hdgitemanager-android), avec double profil de tokens SHA-256 : **Propriétaire** (accès complet) et **Conciergerie / Ménage** (lecture seule sans données financières).
 - Blocage manuel de dates, export iCal (`.ics`) global et par gîte, et CRON optionnel.
+
+## Application Android compagnon
+
+Pilotez vos gîtes sur le terrain (tableau de bord KPI, planning multi-gîtes, relances, cautions, état des lieux photo, mode Conciergerie, notifications & cache hors-ligne) :
+👉 **https://github.com/gringo1er-rgb/hdgitemanager-android**
 
 ## Installation
 
 Téléchargez l'archive `hdgitemanager-X.Y.Z.zip` depuis l'onglet **Releases** et importez-la dans **Modules → Gestionnaire de modules → Installer un module**.
 
 ## Historique des versions
+
+### v1.3.0
+- Ajout de l'API REST JSON mobile (`controllers/front/api.php`, 19 actions, fonctionnelle même en mode maintenance).
+- Nouvel onglet Back-Office **Application mobile (QR)** avec génération locale de QR code SVG (ISO/IEC 18004, zéro appel externe) et gestion indépendante de deux tokens SHA-256 révocables (**Propriétaire** et **Conciergerie / Ménage**).
 
 ### v1.2.0
 - Gestion complète des cautions par gîte (montant, mode, lien externe, modalités) et affichage transparent vitrine/devis/panier/checkout.

@@ -64,5 +64,12 @@
 .hdg-dep-box { background: #fbfaf7; border: 1px solid #e4dfd4; border-radius: 8px; padding: 14px 16px; margin: 12px 0 16px; }
 .hdg-dep-box h4 { margin: 0 0 10px; font-size: 14px; font-weight: 700; color: #223b2e; }
 
+.hdg-qr-card { border: 2px solid #2f5241 !important; padding: 0 !important; overflow: hidden; }
+.hdg-qr-card__header { background: #223b2e; color: #fff; padding: 14px 20px; }
+.hdg-qr-card__header h3 { margin: 0; color: #fff; font-size: 16px; }
+.hdg-qr-card__body { display: flex; flex-wrap: wrap; gap: 24px; align-items: center; padding: 20px; }
+.hdg-qr-box { padding: 12px; background: #fff; border: 1px solid #dce3de; border-radius: 14px; display: inline-block; line-height: 0; }
+.hdg-qr-info { flex: 1; min-width: 260px; }
+
 .hdg-guide h4 { color: #2f5241; font-weight: 700; margin-top: 14px; }
 .hdg-guide p, .hdg-guide li { font-size: 13.5px; line-height: 1.6; color: #39453e; }

@@ -12,17 +12,30 @@ if (!defined('_PS_VERSION_')) {
 }
 
 require_once dirname(__FILE__) . '/classes/HdGiteService.php';
+require_once dirname(__FILE__) . '/classes/HdGiteQrCodeSvg.php';
 
 class HdGiteManager extends Module
 {
+    const ROLE_OWNER = 'owner';
+    const ROLE_CONCIERGE = 'concierge';
+
+    const CONFIG_API_ENABLED = 'HDGITE_API_ENABLED';
+    const CONFIG_API_TOKEN_HASH = 'HDGITE_API_TOKEN_HASH';
+    const CONFIG_API_TOKEN_HINT = 'HDGITE_API_TOKEN_HINT';
+    const CONFIG_API_CONCIERGE_HASH = 'HDGITE_API_CONCIERGE_TOKEN_HASH';
+    const CONFIG_API_CONCIERGE_HINT = 'HDGITE_API_CONCIERGE_TOKEN_HINT';
+
     /** @var bool Prevent duplicate order card rendering when both legacy & modern admin order hooks fire */
     private static $adminOrderRendered = false;
+
+    /** @var array|null One-time plain token + QR SVG displayed right after generation */
+    private $generatedMobilePairing = null;
 
     public function __construct()
     {
         $this->name = 'hdgitemanager';
         $this->tab = 'front_office_features';
-        $this->version = '1.2.0';
+        $this->version = '1.3.0';
         $this->author = 'Hervé D';
         $this->need_instance = 0;
         $this->ps_versions_compliancy = array(
@@ -203,6 +216,7 @@ class HdGiteManager extends Module
             'HDGITE_PENDING_TIMEOUT_HOURS' => '72',
             'HDGITE_PENDING_AUTO_CANCEL_ORDER' => '1',
             'HDGITE_DEPOSIT_AUTO_REQUEST_DAYS' => '0',
+            'HDGITE_API_ENABLED' => '1',
             'HDGITE_CONTACT_EMAIL' => (string) Configuration::get('PS_SHOP_EMAIL'),
             'HDGITE_CONTACT_PHONE' => '',
             'HDGITE_ICAL_TOKEN' => $token,
@@ -468,6 +482,79 @@ class HdGiteManager extends Module
         if (Configuration::get('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS') === false) {
             Configuration::updateValue('HDGITE_DEPOSIT_AUTO_REQUEST_DAYS', '0');
         }
+        if (Configuration::get(self::CONFIG_API_ENABLED) === false) {
+            Configuration::updateValue(self::CONFIG_API_ENABLED, '1');
+        }
+    }
+
+    /* =========================================================================
+     * MOBILE API AUTHENTICATION (SHA-256 HASHED TOKENS + OWNER/CONCIERGE ROLES)
+     * ========================================================================= */
+
+    public static function apiEnabled()
+    {
+        $v = Configuration::get(self::CONFIG_API_ENABLED);
+        return $v === false ? true : ((int) $v === 1);
+    }
+
+    public static function generateApiToken($role = self::ROLE_OWNER)
+    {
+        $isConcierge = ($role === self::ROLE_CONCIERGE);
+        $prefix = $isConcierge ? 'hdgc-' : 'hdg-';
+        $raw = function_exists('random_bytes') ? bin2hex(random_bytes(20)) : sha1(uniqid('hdgite', true) . mt_rand());
+        $token = $prefix . $raw;
+        $hashKey = $isConcierge ? self::CONFIG_API_CONCIERGE_HASH : self::CONFIG_API_TOKEN_HASH;
+        $hintKey = $isConcierge ? self::CONFIG_API_CONCIERGE_HINT : self::CONFIG_API_TOKEN_HINT;
+
+        Configuration::updateValue($hashKey, hash('sha256', $token));
+        Configuration::updateValue($hintKey, substr($token, 0, 9) . '…' . substr($token, -4));
+
+        return $token;
+    }
+
+    public static function revokeApiToken($role = self::ROLE_OWNER)
+    {
+        $isConcierge = ($role === self::ROLE_CONCIERGE);
+        Configuration::deleteByName($isConcierge ? self::CONFIG_API_CONCIERGE_HASH : self::CONFIG_API_TOKEN_HASH);
+        Configuration::deleteByName($isConcierge ? self::CONFIG_API_CONCIERGE_HINT : self::CONFIG_API_TOKEN_HINT);
+    }
+
+    public static function hasApiToken($role = self::ROLE_OWNER)
+    {
+        $key = ($role === self::ROLE_CONCIERGE) ? self::CONFIG_API_CONCIERGE_HASH : self::CONFIG_API_TOKEN_HASH;
+        return (string) Configuration::get($key) !== '';
+    }
+
+    public static function apiTokenHint($role = self::ROLE_OWNER)
+    {
+        $key = ($role === self::ROLE_CONCIERGE) ? self::CONFIG_API_CONCIERGE_HINT : self::CONFIG_API_TOKEN_HINT;
+        return (string) Configuration::get($key);
+    }
+
+    /**
+     * Validate API token against stored SHA-256 hashes and return its role ('owner'|'concierge') or null.
+     *
+     * @param string $candidate
+     * @return string|null
+     */
+    public static function resolveTokenRole($candidate)
+    {
+        if (!is_string($candidate) || trim($candidate) === '') {
+            return null;
+        }
+        $digest = hash('sha256', trim($candidate));
+
+        $ownerHash = (string) Configuration::get(self::CONFIG_API_TOKEN_HASH);
+        if ($ownerHash !== '' && hash_equals($ownerHash, $digest)) {
+            return self::ROLE_OWNER;
+        }
+
+        $conciergeHash = (string) Configuration::get(self::CONFIG_API_CONCIERGE_HASH);
+        if ($conciergeHash !== '' && hash_equals($conciergeHash, $digest)) {
+            return self::ROLE_CONCIERGE;
+        }
+
+        return null;
     }
 
     /* =========================================================================
@@ -896,6 +983,8 @@ class HdGiteManager extends Module
         $icalLodgingUrl = $this->context->link->getModuleLink($this->name, 'ical', array('token' => $global['ical_token'], 'lodging' => $filterLodgingId), true);
         $cronUrl = $this->context->link->getModuleLink($this->name, 'cron', array('token' => $global['ical_token']), true);
         $dedicatedBookingUrl = $this->context->link->getModuleLink($this->name, 'booking', array(), true);
+        $shopBaseUrl = rtrim((string) $this->context->shop->getBaseURL(true), '/');
+        $apiEndpointUrl = $shopBaseUrl . '/index.php?fc=module&module=' . $this->name . '&controller=api';
 
         $this->context->smarty->assign(array(
             'hdg_base_url' => $baseUrl,
@@ -921,6 +1010,14 @@ class HdGiteManager extends Module
             'hdg_logo_url' => $this->_path . 'logo.png',
             'hdg_ps_version' => _PS_VERSION_,
             'hdg_pricing_mode' => HdGiteService::usesLegacySpecificPrice() ? 'SpecificPrice panier (PS 1.7 / 8.0)' : 'Hook natif actionProductPriceCalculation (PS 8.1+ / 9.x)',
+            'hdg_api_enabled' => self::apiEnabled(),
+            'hdg_has_owner_token' => self::hasApiToken(self::ROLE_OWNER),
+            'hdg_owner_token_hint' => self::apiTokenHint(self::ROLE_OWNER),
+            'hdg_has_concierge_token' => self::hasApiToken(self::ROLE_CONCIERGE),
+            'hdg_concierge_token_hint' => self::apiTokenHint(self::ROLE_CONCIERGE),
+            'hdg_shop_base_url' => $shopBaseUrl,
+            'hdg_api_endpoint_url' => $apiEndpointUrl,
+            'hdg_pairing' => $this->generatedMobilePairing,
         ));
 
         return $this->display(__FILE__, 'views/templates/admin/panel.tpl');
@@ -1304,6 +1401,57 @@ class HdGiteManager extends Module
             $activeTab = 'calendar';
             $db->delete('hdgite_reservation', '`id_reservation` = ' . (int) Tools::getValue('id_reservation'));
             $messages[] = 'Entrée supprimée.';
+            return;
+        }
+
+        if ($action === 'save_mobile_api') {
+            $activeTab = 'mobile';
+            Configuration::updateValue(self::CONFIG_API_ENABLED, (int) Tools::getValue('api_enabled') ? '1' : '0');
+            $messages[] = 'État de l’API mobile enregistré.';
+            return;
+        }
+
+        if ($action === 'generate_api_token') {
+            $activeTab = 'mobile';
+            $role = ((string) Tools::getValue('token_role') === self::ROLE_CONCIERGE)
+                ? self::ROLE_CONCIERGE
+                : self::ROLE_OWNER;
+            $plainToken = self::generateApiToken($role);
+            $shopBaseUrl = rtrim((string) $this->context->shop->getBaseURL(true), '/');
+            $shopName = (string) Configuration::get('PS_SHOP_NAME');
+            $payload = 'hdgite://connect?url=' . rawurlencode($shopBaseUrl)
+                . '&token=' . rawurlencode($plainToken)
+                . '&role=' . rawurlencode($role)
+                . '&shop=' . rawurlencode($shopName);
+            $qrSvg = '';
+            try {
+                $qrSvg = HdGiteQrCodeSvg::renderSvg($payload, 230);
+            } catch (Throwable $e) {
+                $errors[] = 'Impossible de générer le QR code : ' . $e->getMessage();
+            }
+            $this->generatedMobilePairing = array(
+                'role' => $role,
+                'role_label' => ($role === self::ROLE_CONCIERGE) ? 'Conciergerie / Ménage (lecture seule sans tarifs)' : 'Propriétaire (accès complet)',
+                'token' => $plainToken,
+                'shop_url' => $shopBaseUrl,
+                'payload' => $payload,
+                'qr_svg' => $qrSvg,
+            );
+            $messages[] = ($role === self::ROLE_CONCIERGE)
+                ? 'Nouveau token Conciergerie généré : scannez le QR code ci-dessous depuis l’application Android (affiché une seule fois).'
+                : 'Nouveau token Propriétaire généré : scannez le QR code ci-dessous depuis l’application Android (affiché une seule fois).';
+            return;
+        }
+
+        if ($action === 'revoke_api_token') {
+            $activeTab = 'mobile';
+            $role = ((string) Tools::getValue('token_role') === self::ROLE_CONCIERGE)
+                ? self::ROLE_CONCIERGE
+                : self::ROLE_OWNER;
+            self::revokeApiToken($role);
+            $messages[] = ($role === self::ROLE_CONCIERGE)
+                ? 'Token Conciergerie révoqué.'
+                : 'Token Propriétaire révoqué.';
             return;
         }
     }

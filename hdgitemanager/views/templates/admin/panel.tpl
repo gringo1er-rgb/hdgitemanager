@@ -38,6 +38,9 @@
     <li class="{if $hdg_active_tab == 'settings'}active{/if}">
       <a href="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=settings">Réglages généraux</a>
     </li>
+    <li class="{if $hdg_active_tab == 'mobile'}active{/if}">
+      <a href="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile">Application mobile (QR)</a>
+    </li>
     <li class="{if $hdg_active_tab == 'guide'}active{/if}">
       <a href="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=guide">Guide des options</a>
     </li>
@@ -727,7 +730,130 @@
     </form>
   {/if}
 
-  {* ==================== TAB 6 : GUIDE DES OPTIONS ==================== *}
+  {* ==================== TAB 6 : APPLICATION MOBILE & QR CODE ==================== *}
+  {if $hdg_active_tab == 'mobile'}
+    {if $hdg_pairing}
+      <div class="panel hdg-card hdg-qr-card">
+        <div class="hdg-qr-card__header">
+          <h3>Connexion rapide par QR code — {$hdg_pairing.role_label|escape:'html':'UTF-8'}</h3>
+        </div>
+        <div class="hdg-qr-card__body">
+          <div class="hdg-qr-box">
+            {$hdg_pairing.qr_svg nofilter}
+          </div>
+          <div class="hdg-qr-info">
+            <p style="font-size:15px;">
+              <strong>Scannez ce QR code depuis l’application Android « HD Gîte Manager »</strong>
+              (bouton <em>Scanner un QR code</em> dans l’écran de connexion) pour remplir automatiquement l’adresse, le profil et le token.
+            </p>
+            <p><strong>Boutique :</strong> <code style="word-break:break-all;">{$hdg_pairing.shop_url|escape:'html':'UTF-8'}</code></p>
+            <p><strong>Profil :</strong> <span class="label label-info badge badge-info">{$hdg_pairing.role_label|escape:'html':'UTF-8'}</span></p>
+            <p>
+              <strong>Token :</strong>
+              <code id="hdg-plain-token" style="word-break:break-all;">{$hdg_pairing.token|escape:'html':'UTF-8'}</code>
+              <button type="button" class="btn btn-default btn-xs" style="margin-left:8px;"
+                onclick="navigator.clipboard && navigator.clipboard.writeText(document.getElementById('hdg-plain-token').textContent); this.textContent='Copié ✓';">
+                Copier le token
+              </button>
+            </p>
+            <p class="text-muted" style="font-size:12.5px;margin-bottom:0;">
+              Par sécurité, ce QR code est généré localement sur votre serveur (aucun envoi vers un service externe) et n’est affiché qu’<strong>une seule fois</strong> : seule l’empreinte SHA-256 du token est conservée en base.
+            </p>
+          </div>
+        </div>
+      </div>
+    {/if}
+
+    <div class="panel hdg-card">
+      <h3>État &amp; activation de l’API mobile</h3>
+      <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile">
+        <input type="hidden" name="hdg_action" value="save_mobile_api">
+        <div class="row">
+          <div class="col-md-5 form-group">
+            <label>Statut de l’API REST mobile</label>
+            <select name="api_enabled" class="form-control">
+              <option value="1" {if $hdg_api_enabled}selected{/if}>Activée — l’application Android peut se connecter</option>
+              <option value="0" {if !$hdg_api_enabled}selected{/if}>Désactivée — toutes les requêtes API sont refusées</option>
+            </select>
+          </div>
+          <div class="col-md-7 form-group">
+            <label>URL de la boutique à saisir (ou via QR code)</label>
+            <input type="text" class="form-control" readonly value="{$hdg_shop_base_url|escape:'html':'UTF-8'}" onclick="this.select()">
+            <small class="text-muted">Endpoint API : <code>{$hdg_api_endpoint_url|escape:'html':'UTF-8'}</code> · En-tête <code>X-Api-Token</code></small>
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Enregistrer l’état de l’API</button>
+      </form>
+    </div>
+
+    <div class="row">
+      <div class="col-md-6">
+        <div class="panel hdg-card">
+          <h3>Token Propriétaire (accès complet)</h3>
+          <p class="text-muted">Permet de tout piloter depuis Android : tableau de bord KPI, planning multi-gîtes, relances mail, confirmation/libération, blocages, réservations téléphoniques, cautions, tarifs et notifications.</p>
+          <p>
+            <strong>État :</strong>
+            {if $hdg_has_owner_token}
+              <span class="label label-success badge badge-success">Actif</span>
+              <code>{$hdg_owner_token_hint|escape:'html':'UTF-8'}</code>
+            {else}
+              <span class="label label-warning badge badge-warning">Aucun token généré</span>
+            {/if}
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile" style="display:inline;">
+              <input type="hidden" name="hdg_action" value="generate_api_token">
+              <input type="hidden" name="token_role" value="owner">
+              <button type="submit" class="btn btn-primary" onclick="return confirm('Générer un nouveau token Propriétaire et afficher son QR code ? L’ancien token Propriétaire sera immédiatement révoqué.');">
+                {if $hdg_has_owner_token}Régénérer le token (QR code){else}Générer un token &amp; QR code{/if}
+              </button>
+            </form>
+            {if $hdg_has_owner_token}
+              <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile" style="display:inline;">
+                <input type="hidden" name="hdg_action" value="revoke_api_token">
+                <input type="hidden" name="token_role" value="owner">
+                <button type="submit" class="btn btn-danger" onclick="return confirm('Révoquer le token Propriétaire ? Les appareils connectés ne pourront plus accéder à l’API.');">Révoquer</button>
+              </form>
+            {/if}
+          </div>
+        </div>
+      </div>
+
+      <div class="col-md-6">
+        <div class="panel hdg-card">
+          <h3>Token Conciergerie / Ménage (optionnel)</h3>
+          <p class="text-muted">Accès <strong>lecture seule sans données financières</strong> pour votre équipe ménage / accueil : arrivées &amp; départs du jour, nombre de voyageurs, options à préparer (draps, kit bébé), planning et notes.</p>
+          <p>
+            <strong>État :</strong>
+            {if $hdg_has_concierge_token}
+              <span class="label label-success badge badge-success">Actif</span>
+              <code>{$hdg_concierge_token_hint|escape:'html':'UTF-8'}</code>
+            {else}
+              <span class="label label-default badge badge-secondary">Non configuré</span>
+            {/if}
+          </p>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile" style="display:inline;">
+              <input type="hidden" name="hdg_action" value="generate_api_token">
+              <input type="hidden" name="token_role" value="concierge">
+              <button type="submit" class="btn btn-default" onclick="return confirm('Générer un nouveau token Conciergerie et afficher son QR code ? L’ancien token Conciergerie sera révoqué.');">
+                {if $hdg_has_concierge_token}Régénérer le token (QR code){else}Générer un token Conciergerie (QR){/if}
+              </button>
+            </form>
+            {if $hdg_has_concierge_token}
+              <form method="post" action="{$hdg_base_url|escape:'html':'UTF-8'}&hdg_tab=mobile" style="display:inline;">
+                <input type="hidden" name="hdg_action" value="revoke_api_token">
+                <input type="hidden" name="token_role" value="concierge">
+                <button type="submit" class="btn btn-danger" onclick="return confirm('Révoquer le token Conciergerie ?');">Révoquer</button>
+              </form>
+            {/if}
+          </div>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {* ==================== TAB 7 : GUIDE DES OPTIONS ==================== *}
   {if $hdg_active_tab == 'guide'}
     <div class="panel hdg-card hdg-guide">
       <h3>Descriptif complet des options — HD Gîte Manager (par Hervé D)</h3>
