@@ -2,6 +2,8 @@
 
 Module PrestaShop (**1.7.0 à 9.x.x**, zéro override) par **Hervé D**.
 
+![HD Gîte Manager — Back-Office PrestaShop](docs/banner-bo-v1.3.0.png)
+
 ## Présentation
 
 **HD Gîte Manager** transforme PrestaShop en plateforme de réservation autonome pour un ou plusieurs gîtes, sans commission d'intermédiaire et compatible avec tous les modules de paiement PrestaShop :
